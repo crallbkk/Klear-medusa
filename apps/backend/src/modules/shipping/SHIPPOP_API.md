@@ -12,8 +12,15 @@ Bitwarden under "Shippop API docs").
 ## Base URL
 
 Set per environment in Railway: `SHIPPOP_API_BASE_URL`. Production
-typically `https://mall.shippop.com`. Sandbox base TBD — Shippop does
-not publish one; merchant approval gates live keys.
+typically `https://mall.shippop.com`.
+
+**Sandbox:** `https://mkpservice.shippop.dev` (Market ID `B-3668`), issued
+2026-11-30 by Shippop's sandbox signup email; the key itself lives in
+local `.env` / Bitwarden, never in the repo. Same paths and body shapes
+as production. Verified 2026-11-30 end to end with `ShippopProvider`:
+`/pricelist/` → `/booking/` + `/confirm/` → `/tracking/` → `/label/` →
+`/cancel/` all returned `status: true`. Sandbox `/tracking/` returns an
+empty `states` array for a freshly confirmed booking (no carrier scans).
 
 ## Authentication
 
@@ -261,7 +268,7 @@ SHIPPING_DEFAULT_CARRIER=FLE   # optional; defaults to "FLE"
 
 ## Open gaps (verify against live API once merchant account exists)
 
-1. Does Shippop offer a sandbox base URL? (Postman collection only references production.)
+1. ~~Does Shippop offer a sandbox base URL?~~ Yes: `https://mkpservice.shippop.dev` (see Base URL).
 2. What is the full status-code vocabulary? We covered the documented codes; expect to add more as we observe live webhooks.
 3. Confirm webhook source IP range for the firewall allowlist.
 4. Are `ref_no_1` / `ref_no_2` echoed back in tracking webhooks? If yes, we can use them to look up the Klear order without a separate `tracking_code → order_id` index.
