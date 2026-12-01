@@ -42,7 +42,7 @@ Related (outside this folder):
 
 ```
 SHIPPOP_API_KEY=<from Shippop merchant dashboard>
-SHIPPOP_API_BASE_URL=https://mall.shippop.com
+SHIPPOP_API_BASE_URL=https://mall.shippop.com   # sandbox: https://mkpservice.shippop.dev
 SHIPPOP_WEBHOOK_PATH_SECRET=<generated; also store in Bitwarden>
 SHIPPING_DEFAULT_CARRIER=FLE   # optional; defaults to "FLE"
 ```
