@@ -1,7 +1,7 @@
 # LMS phase 1 — job card, scan, station queues, 24-hour clock
 
 Status: **draft for Chris's review**, 2026-12-05. Nothing here is built.
-Revision 4, after three independent review rounds against the code (round 3 findings fixed, not yet re-reviewed).
+Revision 5: Chris's answers of 2026-12-05 added. Three independent review rounds against the code (round 3 findings fixed, not yet re-reviewed).
 
 Decisions this rests on are in the storefront repo's `DECISIONS.md`,
 "LMS scope for the next phase" (2026-12-05). In short:
@@ -105,8 +105,13 @@ Add and PD do not change the SKU.
    day old at best). The job screen shows the figure as information.
 4. The storefront checks a prescription against a rectangle of limits, not
    the stocked grid, and send-later or reused prescriptions are not checked
-   at all (storefront BACKLOG H7, H8). So paid orders **will** reach this
-   column. Open question 4 asks what the customer is told.
+   at all (storefront BACKLOG H7, H8). So paid orders **can** reach this
+   column, though it should be rare.
+5. **Decided (Chris, 2026-12-05): hold and alert.** Such a job is held
+   (the existing hold, reason "lens not stocked") and raises an alert to
+   ops: the count on every lab screen plus an exception in Klear
+   Operations' exceptions list. Ops then sorts it out with the customer
+   (change or refund, over LINE), outside the LMS.
 
 ### 2.4 When the SKU is worked out
 
@@ -136,7 +141,7 @@ for "Lens not stocked". The board keeps only the yes or no, never the SKU.
 3. For a normal order that is seconds after payment.
 4. For a send-later order it is when the prescription arrives and the heal
    sweep (every 30 minutes) builds the packet. Until then the job waits in
-   "Waiting for prescription" (open question 2).
+   "Waiting for prescription". Its clock starts then (7.1).
 5. **Printing does not start production.** The print records
    `PACKET_PRINTED` only. The job stays at `ready` until a person takes the
    card at Pick (section 6). Today `PRINTED` tells the customer the order
@@ -177,7 +182,7 @@ about 1 m.
 
 **Not on the card**: the customer's name, phone, address, order number. The
 card sits in an open tray and is thrown away; the parcel label comes from
-Medusa at Pack. **Chris to confirm** (open question 3).
+Medusa at Pack. **Decided (Chris, 2026-12-05).**
 
 ### 3.3 Disposal
 
@@ -339,9 +344,10 @@ label printer with crisp barcodes.
    1. The packet route gains two computed fields, the lens SKU per eye and
       the minus-cylinder prescription, added to the named list a lab
       account is given (`LAB_SEES_OF_PACKET` in `production-http.ts`).
-   2. That route already gives a lab account the customer's name, phone and
-      address. The card leaves them out; whether the lab screens should too
-      is open question 3.
+   2. **The lab screens drop the customer's name, phone and address too**
+      (Chris, 2026-12-05). They are removed from the named list a lab
+      account is given; ops accounts still see them. The bench never needs
+      them: the parcel label comes from Medusa at Pack.
 2. What the station needs, large, R always on the left:
    1. Pick: the two lens SKUs and shelf positions, the frame SKU.
    2. Edge: SPH, CYL, AXIS (minus cylinder) and PD per eye to type into the
@@ -390,7 +396,13 @@ label printer with crisp barcodes.
       falls back to the order's `created_at`, and the job screen says
       "due time estimated". The board counts how many jobs use the
       fallback, so a broken stamp is visible.
-2. Stored on the job as `due_at` at creation. A changed prescription, a
+   4. **Send-later orders (Chris, 2026-12-05):** the clock starts when the
+      prescription has arrived and the card can print (the first moment
+      the job could be worked on), not at payment. Until then the job is in
+      "Waiting for prescription", showing time since payment, and is not
+      counted in the on-time figures.
+2. Stored on the job as `due_at`: at creation, or for a send-later order
+   when its first card is queued. A changed prescription, a
    remake or a hold does not move it: the customer's wait does not reset.
 3. **Due soon** when under 6 hours are left; **overdue** after `due_at`.
    Both are settings.
@@ -485,25 +497,21 @@ New:
 
 ---
 
-## 11. Open questions for Chris
+## 11. Questions — answers (2026-12-05)
 
-1. **Cylinder in 0.25 steps (blocker).** Customers can enter −0.25, −0.75,
-   −1.25…; stock is in 0.50 steps. Round to the nearest stocked step (which
-   way for −0.25: to 0.00 or to −0.50?), or refuse at checkout? Until
-   decided, those orders stop at "Lens not stocked".
-2. **Send-later orders.** The card prints when the prescription arrives;
-   until then the job waits, showing time since payment, and its due time
-   still runs from payment. Count those against the on-time number, or
-   report them separately?
-3. **No customer name, phone, address or order number on the card.** OK?
-   And should the lab screens drop them too? Today a lab account's packet
-   view shows them; the bench does not need them (the parcel label comes
-   from Medusa at Pack).
-4. **A power Klear does not stock reaches the lab.** Hold and contact the
-   customer on LINE (change or refund), or something else?
-5. **Lens SKU format** (2.1). OK?
-6. **Due soon** at 6 hours left: right number?
-7. **Printer**: one already bought, or pick a common 4 × 6 thermal printer?
+1. **Cylinder in 0.25 steps (blocker): still open.** See the storefront's
+   `TODO.md` §3.3: it needs a clinical sign-off. Until decided, those
+   orders stop at "Lens not stocked".
+2. **Send-later orders:** counted only once the prescription has arrived
+   and the card is printed (7.1.4).
+3. **No customer name, phone, address or order number on the card, and
+   none on the lab screens:** agreed (3.2, 6.3.1.2).
+4. **A power Klear does not stock:** hold and alert (2.3.5).
+5. **Lens SKU format** `LENS-SV-156-M225-M050`: agreed.
+6. **Due soon** at 6 hours left: agreed.
+7. **Printer:** none bought. Use phenol-free direct thermal stock (no BPA
+   or BPS developer), as plain tags without adhesive since the card sits
+   in a tray. Choose the printer and stock together when building.
 
 ---
 
