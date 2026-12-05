@@ -1,7 +1,7 @@
 # LMS phase 1 — job card, scan, station queues, 24-hour clock
 
 Status: **draft for Chris's review**, 2026-12-05. Nothing here is built.
-Revision 5: Chris's answers of 2026-12-05 added. Three independent review rounds against the code (round 3 findings fixed, not yet re-reviewed).
+Revision 6: Chris's answers of 2026-12-05 added, including 0.25-step cylinders. Three independent review rounds against the code (round 3 findings fixed, not yet re-reviewed).
 
 Decisions this rests on are in the storefront repo's `DECISIONS.md`,
 "LMS scope for the next phase" (2026-12-05). In short:
@@ -82,13 +82,11 @@ A pure function in this module, `lensSkuForEye(index, sph, cyl, axis)`:
    −cyl, new axis = axis ± 90 (kept within 1–180). The card and the screens
    show the **converted** prescription, labelled "minus cylinder", because
    that is the lens that is cut and the axis the edger is given.
-2. **Cylinder in 0.25 steps is not decided.** The storefront accepts
-   cylinder in 0.25 steps; stock is in 0.50 steps; the rounding rule is an
-   open decision (storefront `TODO.md` §3.3). Phase 1 cannot pick it. Until
-   Chris decides (open question 1), a 0.25-step cylinder gives no SKU and
-   the job goes to "Lens not stocked". This is a launch blocker: without a
-   rule, every such order stops there.
-3. Sphere off the 0.25 grid is a data fault with a plain reason.
+2. **Cylinder in 0.25 steps is stocked, never rounded** (Chris,
+   2026-12-05). Every cylinder on the 0.25 grid has its own SKU, e.g.
+   `LENS-SV-156-M100-M075`. Whether that SKU is carried is the stocked list
+   (2.3), not this function.
+3. Sphere or cylinder off the 0.25 grid is a data fault with a plain reason.
 4. Returns the SKU, or a reason it has none.
 
 Add and PD do not change the SKU.
@@ -97,7 +95,7 @@ Add and PD do not change the SKU.
 
 1. **The stocked range is a list in this module**: the SKUs Klear carries,
    per index, kept in code from the opening lens order (rewritten for 1.56 /
-   1.67). It is not taken from `lens_stock_snapshot`, which is replaced whole
+   1.67, on a 0.25 cylinder grid, from the new supplier). It is not taken from `lens_stock_snapshot`, which is replaced whole
    on each sync; an empty or late snapshot must not stop every card.
 2. A SKU not on the list moves the job to a new exception column, **"Lens
    not stocked"**, and no card prints.
@@ -466,7 +464,7 @@ New:
 
 1. `lensSkuForEye`: a table test over the stocked list, plus-to-minus
    conversion (including axis wrap at 90 and 180), zero cylinder, `-0.00`,
-   0.25-step cylinder (no SKU until decided), off-grid sphere, both indexes.
+   0.25-step cylinder gets its own SKU, off-grid sphere, both indexes.
 2. Print flow, database tests:
    1. A paid order gets exactly one card, which survives the automatic
       hand-off attempt and a Retry (the row rewrites that do not change the
@@ -499,9 +497,7 @@ New:
 
 ## 11. Questions — answers (2026-12-05)
 
-1. **Cylinder in 0.25 steps (blocker): still open.** See the storefront's
-   `TODO.md` §3.3: it needs a clinical sign-off. Until decided, those
-   orders stop at "Lens not stocked".
+1. **Cylinder in 0.25 steps:** stocked, never rounded (2.2.2).
 2. **Send-later orders:** counted only once the prescription has arrived
    and the card is printed (7.1.4).
 3. **No customer name, phone, address or order number on the card, and
