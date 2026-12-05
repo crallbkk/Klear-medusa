@@ -1,7 +1,7 @@
 # LMS phase 1 — job card, scan, station queues, 24-hour clock
 
 Status: **draft for Chris's review**, 2026-12-05. Nothing here is built.
-Revision 6: Chris's answers of 2026-12-05 added, including 0.25-step cylinders. Three independent review rounds against the code (round 3 findings fixed, not yet re-reviewed).
+Revision 7: Chris's answers of 2026-12-05 added, including 0.25-step cylinders. Four independent review rounds against the code (round 4 findings fixed).
 
 Decisions this rests on are in the storefront repo's `DECISIONS.md`,
 "LMS scope for the next phase" (2026-12-05). In short:
@@ -97,19 +97,42 @@ Add and PD do not change the SKU.
    per index, kept in code from the opening lens order (rewritten for 1.56 /
    1.67, on a 0.25 cylinder grid, from the new supplier). It is not taken from `lens_stock_snapshot`, which is replaced whole
    on each sync; an empty or late snapshot must not stop every card.
-2. A SKU not on the list moves the job to a new exception column, **"Lens
-   not stocked"**, and no card prints.
+2. A SKU not on the list holds the job (2.3.5), shows it in a new
+   exception column, **"Lens not stocked"**, and no card prints.
 3. On-hand reaching zero does **not** block in phase 1 (the snapshot is a
    day old at best). The job screen shows the figure as information.
 4. The storefront checks a prescription against a rectangle of limits, not
    the stocked grid, and send-later or reused prescriptions are not checked
    at all (storefront BACKLOG H7, H8). So paid orders **can** reach this
    column, though it should be rare.
-5. **Decided (Chris, 2026-12-05): hold and alert.** Such a job is held
-   (the existing hold, reason "lens not stocked") and raises an alert to
-   ops: the count on every lab screen plus an exception in Klear
-   Operations' exceptions list. Ops then sorts it out with the customer
-   (change or refund, over LINE), outside the LMS.
+5. **Decided (Chris, 2026-12-05): hold and alert.** Ops then sort it out
+   with the customer (change or refund, over LINE), outside the LMS.
+   1. **Who holds it.** A scheduled job, `lab-readiness`, every minute (not
+      the print agent's poll, so it works while the printer is offline).
+      For each job at `ready`, not on hold, whose packet the packet route
+      would show and for which an eye has no stocked SKU, it records `HOLD`
+      through the writer with the system actor, `detail.kind:
+      "lens_not_stocked"`, and the key
+      `hold-unstocked:<job id>:<packet hash>`. The packet hash is in the key
+      so that, after ops release the job, a later changed prescription that
+      is also unstocked is held again (a key per job alone would replay
+      forever). HOLD needs no `expected_version` and is allowed at `ready`.
+   2. **A held job's kind is kept on the job** (`lab_job.hold_kind`,
+      nullable, cleared on RELEASE), so the board can tell this hold from a
+      person's hold. `boardColumn` checks `hold_kind = lens_not_stocked`
+      before `on_hold`, so the job shows in "Lens not stocked", not in "On
+      hold".
+   3. **The alert, in the LMS:** the "jobs need ops" count on every lab
+      screen.
+   4. **The alert, in Klear Operations.** Medusa never writes into
+      Operations; Operations pulls (`api/ops-feed/README.md`). So this is a
+      new pull feed, `GET /ops-feed/lab-alerts` (same bearer secret as the
+      other feeds): open alerts with the order id, the job id, the kind
+      (`lens_not_stocked`) and since when. No prescription and no SKU. It is
+      a new integration contract, written in the accounting repo's
+      `integration-contracts/` beside the others, and Operations needs a
+      matching poller and an entry in its exceptions list. Both are part of
+      phase 1.
 
 ### 2.4 When the SKU is worked out
 
@@ -345,7 +368,16 @@ label printer with crisp barcodes.
    2. **The lab screens drop the customer's name, phone and address too**
       (Chris, 2026-12-05). They are removed from the named list a lab
       account is given; ops accounts still see them. The bench never needs
-      them: the parcel label comes from Medusa at Pack.
+      them: the parcel label comes from Medusa at Pack. This changes three
+      existing things, all part of phase 1:
+      1. The job page reads them without a check
+         (`admin/routes/lab/[id]/page.tsx`, the delivery address and the
+         name and phone lines). It must show them only when present, or a
+         lab account's page breaks when it opens a packet.
+      2. `screen-routes.unit.spec.ts` asserts a lab account receives
+         `customer`; it changes to assert the opposite.
+      3. The README's "Lab accounts" section says the lab is shown them
+         because it needs them; it changes to say why it no longer is.
 2. What the station needs, large, R always on the left:
    1. Pick: the two lens SKUs and shelf positions, the frame SKU.
    2. Edge: SPH, CYL, AXIS (minus cylinder) and PD per eye to type into the
@@ -400,7 +432,8 @@ label printer with crisp barcodes.
       "Waiting for prescription", showing time since payment, and is not
       counted in the on-time figures.
 2. Stored on the job as `due_at`: at creation, or for a send-later order
-   when its first card is queued. A changed prescription, a
+   by the `lab-readiness` job (2.3.5) the first time the job is at `ready`
+   with a usable packet, so the clock does not wait for the printer. A changed prescription, a
    remake or a hold does not move it: the customer's wait does not reset.
 3. **Due soon** when under 6 hours are left; **overdue** after `due_at`.
    Both are settings.
@@ -417,8 +450,9 @@ label printer with crisp barcodes.
 
 ## 8. Data changes
 
-1. `lab_job.due_at` (timestamp, nullable for old jobs) and
-   `due_at_estimated` (boolean), set at creation from `klear_paid_at` (7.1).
+1. `lab_job.due_at` (timestamp, nullable for old jobs and for send-later
+   jobs still waiting) and `due_at_estimated` (boolean), set as in 7.2.
+   `lab_job.hold_kind` (text, nullable; 2.3.5).
    A migration fills them for open jobs.
 2. `lab_print` (new): id, job id, kind (`auto`, `replacement`,
    `warranty_remake`, `reprint`), reprint reason (fixed list), status
