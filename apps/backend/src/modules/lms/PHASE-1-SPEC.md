@@ -1,7 +1,7 @@
 # LMS phase 1 — job card, scan, station queues, 24-hour clock
 
 Status: **draft for Chris's review**, 2026-12-05. Nothing here is built.
-Revision 7: Chris's answers of 2026-12-05 added, including 0.25-step cylinders. Five independent review rounds against the code (round 5 findings fixed).
+Revision 7: Chris's answers of 2026-12-05 added, including 0.25-step cylinders. Six independent review rounds against the code; round 6 found no blockers or majors, and its minor findings are fixed.
 
 Decisions this rests on are in the storefront repo's `DECISIONS.md`,
 "LMS scope for the next phase" (2026-12-05). In short:
@@ -122,9 +122,13 @@ Add and PD do not change the SKU.
       job at the same moment is harmless and is not retried.
    2. **A held job's kind is kept on the job** (`lab_job.hold_kind`,
       nullable), so the board can tell this hold from a person's hold.
-      1. `decide` sets `hold_kind` from `detail.kind` only for the system
-         actor; a person's HOLD (ops through `/ops-actions`) that sends
-         `kind` is refused, so a person cannot fake this hold.
+      1. The writer (`applyProductionAction`, beside its
+         `SYSTEM_ONLY_ACTIONS` check) refuses with `invalid_detail` a
+         person's HOLD that sends `kind`, whether from ops
+         (`/ops-actions`) or a lab account (the lab-jobs route), so a
+         person cannot fake this hold. `decide`, which does not see the
+         actor, then copies `detail.kind` into the patch (`hold_kind` is
+         added to `PATCHABLE` and `JobState`).
       2. It is cleared everywhere `on_hold` is cleared: RELEASE **and**
          CANCELLED (a refund cancels the job). It is added to the writer's
          patch types and column lists.
@@ -133,10 +137,19 @@ Add and PD do not change the SKU.
    3. **One rule for the column.** A job is in "Lens not stocked" when it
       is at `ready` and the packet check (2.4) says an eye has no stocked
       SKU, **or** when it is on hold with `hold_kind = lens_not_stocked`.
-      `boardColumn` checks this before `on_hold`. So a job that ops
+      `boardColumn` checks this after `packet_failed` and `waiting_rx`
+      and before `on_hold`, and runs the packet check only when
+      `packetProblem` is null, so a stale packet in the
+      changed-prescription window is never read. So a job that ops
       release without fixing anything (the same key replays and writes
       nothing) stays in the column and in the count; it never drops into
       plain `ready` where nobody would see it.
+      1. The other way round: if a held unstocked job gets a new
+         prescription that is stocked, `lab-readiness` releases its own
+         hold (system `RELEASE`, key `release-unstocked:<job id>:<packet
+         hash>`), so the job leaves the column and the alert closes
+         without anyone having to notice. It releases only holds with
+         `hold_kind = lens_not_stocked`, never a person's hold.
    4. **The alert, in the LMS:** the "jobs need ops" count on every lab
       screen.
    5. **The alert, in Klear Operations.** Medusa never writes into
@@ -145,7 +158,10 @@ Add and PD do not change the SKU.
       other feeds). Unlike the other feeds it has no cursor: each call
       returns the full current list of open alerts (jobs in the column of
       item 3, not cancelled), with the order id, the job id, the kind
-      (`lens_not_stocked`) and since when. An alert closes by dropping out
+      (`lens_not_stocked`) and since when (the time of the latest
+      `HOLD` event with that kind; for a job released without a fix,
+      the same event, since the hold it records is why it is still
+      there). An alert closes by dropping out
       of the list. No prescription and no SKU. It goes in the README's
       routes table. It is
       a new integration contract, written in the accounting repo's
@@ -555,7 +571,7 @@ New:
 
 1. **Cylinder in 0.25 steps:** stocked, never rounded (2.2.2).
 2. **Send-later orders:** counted only once the prescription has arrived
-   and the card is printed (7.1.4).
+   and the packet is usable (7.1.4).
 3. **No customer name, phone, address or order number on the card, and
    none on the lab screens:** agreed (3.2, 6.3.1.2).
 4. **A power Klear does not stock:** hold and alert (2.3.5).
