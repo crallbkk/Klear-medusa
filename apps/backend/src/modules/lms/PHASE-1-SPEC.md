@@ -1,7 +1,7 @@
 # LMS phase 1 — job card, scan, station queues, 24-hour clock
 
 Status: **draft for Chris's review**, 2026-12-05. Nothing here is built.
-Revision 7: Chris's answers of 2026-12-05 added, including 0.25-step cylinders. Four independent review rounds against the code (round 4 findings fixed).
+Revision 7: Chris's answers of 2026-12-05 added, including 0.25-step cylinders. Five independent review rounds against the code (round 5 findings fixed).
 
 Decisions this rests on are in the storefront repo's `DECISIONS.md`,
 "LMS scope for the next phase" (2026-12-05). In short:
@@ -111,24 +111,43 @@ Add and PD do not change the SKU.
       the print agent's poll, so it works while the printer is offline).
       For each job at `ready`, not on hold, whose packet the packet route
       would show and for which an eye has no stocked SKU, it records `HOLD`
-      through the writer with the system actor, `detail.kind:
-      "lens_not_stocked"`, and the key
-      `hold-unstocked:<job id>:<packet hash>`. The packet hash is in the key
-      so that, after ops release the job, a later changed prescription that
-      is also unstocked is held again (a key per job alone would replay
-      forever). HOLD needs no `expected_version` and is allowed at `ready`.
+      through the writer with the system actor, `detail: { reason: "lens
+      not stocked", kind: "lens_not_stocked" }` (HOLD already requires
+      `reason`; the detail is fixed, so a replay hashes the same), and the
+      key `hold-unstocked:<job id>:<packet hash>`. The packet hash is in
+      the key so that, after ops release the job, a later changed
+      prescription that is also unstocked is held again (a key per job
+      alone would replay forever). HOLD needs no `expected_version` and is
+      allowed at `ready`. A `not_allowed` answer because a person held the
+      job at the same moment is harmless and is not retried.
    2. **A held job's kind is kept on the job** (`lab_job.hold_kind`,
-      nullable, cleared on RELEASE), so the board can tell this hold from a
-      person's hold. `boardColumn` checks `hold_kind = lens_not_stocked`
-      before `on_hold`, so the job shows in "Lens not stocked", not in "On
-      hold".
-   3. **The alert, in the LMS:** the "jobs need ops" count on every lab
+      nullable), so the board can tell this hold from a person's hold.
+      1. `decide` sets `hold_kind` from `detail.kind` only for the system
+         actor; a person's HOLD (ops through `/ops-actions`) that sends
+         `kind` is refused, so a person cannot fake this hold.
+      2. It is cleared everywhere `on_hold` is cleared: RELEASE **and**
+         CANCELLED (a refund cancels the job). It is added to the writer's
+         patch types and column lists.
+      3. Tests: a system HOLD stores the kind; a person's HOLD with `kind`
+         is refused; RELEASE and CANCELLED while held both clear it.
+   3. **One rule for the column.** A job is in "Lens not stocked" when it
+      is at `ready` and the packet check (2.4) says an eye has no stocked
+      SKU, **or** when it is on hold with `hold_kind = lens_not_stocked`.
+      `boardColumn` checks this before `on_hold`. So a job that ops
+      release without fixing anything (the same key replays and writes
+      nothing) stays in the column and in the count; it never drops into
+      plain `ready` where nobody would see it.
+   4. **The alert, in the LMS:** the "jobs need ops" count on every lab
       screen.
-   4. **The alert, in Klear Operations.** Medusa never writes into
+   5. **The alert, in Klear Operations.** Medusa never writes into
       Operations; Operations pulls (`api/ops-feed/README.md`). So this is a
       new pull feed, `GET /ops-feed/lab-alerts` (same bearer secret as the
-      other feeds): open alerts with the order id, the job id, the kind
-      (`lens_not_stocked`) and since when. No prescription and no SKU. It is
+      other feeds). Unlike the other feeds it has no cursor: each call
+      returns the full current list of open alerts (jobs in the column of
+      item 3, not cancelled), with the order id, the job id, the kind
+      (`lens_not_stocked`) and since when. An alert closes by dropping out
+      of the list. No prescription and no SKU. It goes in the README's
+      routes table. It is
       a new integration contract, written in the accounting repo's
       `integration-contracts/` beside the others, and Operations needs a
       matching poller and an entry in its exceptions list. Both are part of
@@ -427,13 +446,16 @@ label printer with crisp barcodes.
       "due time estimated". The board counts how many jobs use the
       fallback, so a broken stamp is visible.
    4. **Send-later orders (Chris, 2026-12-05):** the clock starts when the
-      prescription has arrived and the card can print (the first moment
-      the job could be worked on), not at payment. Until then the job is in
+      prescription has arrived and the packet is usable (the first moment
+      the job could be worked on, or found unstocked), not at payment. Until then the job is in
       "Waiting for prescription", showing time since payment, and is not
       counted in the on-time figures.
 2. Stored on the job as `due_at`: at creation, or for a send-later order
-   by the `lab-readiness` job (2.3.5) the first time the job is at `ready`
-   with a usable packet, so the clock does not wait for the printer. A changed prescription, a
+   by the writer, in the same write in which the packet build records
+   `READY` for a job whose `due_at` is still empty. Not by a scheduled
+   job: a card can be picked within seconds of `READY`, before a
+   once-a-minute job would run, and a job left with no `due_at` looks like
+   an old one (item 5). A changed prescription, a
    remake or a hold does not move it: the customer's wait does not reset.
 3. **Due soon** when under 6 hours are left; **overdue** after `due_at`.
    Both are settings.
