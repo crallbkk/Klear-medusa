@@ -1,7 +1,7 @@
 # LMS phase 1 — job card, scan, station queues, 24-hour clock
 
 Status: **draft for Chris's review**, 2026-12-05. Nothing here is built.
-Revision 8 (2026-12-07): the lens scan at Pick moves into phase 1 (6.5); the frame's edger trace slot (2.5); "Shipped today" on the board (6.6); lens lots, from the Operations handoff (6.7); a failed QC job is decided at QC, and lens spoiled is not offered there (6.1); the writer refuses the forward steps (including `SENT_TO_LAB`) for a lens from a held lot, which is pulled by its own step, `LOT_PULLED` (6.7.5.2); system holds swap kind in one write, key on the job's event count and check it under the lock (2.5.5). Revision 7 had six independent review rounds against the code; revision 8's changes are reviewed separately.
+Revision 8 (2026-12-07): the lens scan at Pick moves into phase 1 (6.5); the frame's edger trace slot (2.5); "Shipped today" on the board (6.6); lens lots, from the Operations handoff (6.7); a failed QC job is decided at QC, and lens spoiled is not offered there (6.1); the writer refuses the forward steps (including `SENT_TO_LAB`) for a lens from a held lot, which is pulled by its own step, `LOT_PULLED` (6.7.5.2); system holds swap kind in one write, key on the job's event count and check it under the lock (2.5.5). Revision 7 had six independent review rounds against the code; revision 8 had ten more. The lot push contract (6.7.2) is a draft to settle with Operations PR A.
 
 Decisions this rests on are in the storefront repo's `DECISIONS.md`,
 "LMS scope for the next phase" (2026-12-05). In short:
@@ -704,6 +704,16 @@ section 4 is this part. Lenses only; frames are not a medical device here.
    first lens receipt, so there is nothing to backfill.
 2. **What Operations sends: two pushes, three tables.** It replaces
    `lens_stock_snapshot`. One lot can cover several SKUs.
+
+   > **Draft, to settle with Operations PR A (decided 2026-12-07).** This
+   > item 2 is the push contract between Operations and Medusa. Operations
+   > owns half of it, and it still has the open conflict in 2.1. Ten
+   > review rounds checked revision 8; the last three kept finding new
+   > gaps in this contract, and the round-10 fixes in it are not
+   > reviewed. Settle it with Operations and review it again before
+   > build. The rest of 6.7 (the bench rules, the writer's refusals, the
+   > pull step and the recall screen) found no path for a held-lot lens
+   > to reach a customer in rounds 8 to 10.
    1. **Conflict to settle with Operations before build.** The design has
       Operations push on every receipt, hold and release, during the day.
       The current snapshot route refuses that: `as_of` must be a closed
