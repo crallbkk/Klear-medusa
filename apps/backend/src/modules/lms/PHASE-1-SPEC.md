@@ -603,9 +603,14 @@ costs an edged lens and hours of the 24; found at Pick it costs a scan.
    1. `RX_CHANGED` and `LENS_CUT_CONFIRMED` clear it (both eyes): after a
       new prescription the uncut eye from the old one is wrong too.
       `CANCELLED` and `SENT_TO_LAB` clear it. The outside lab always
-      makes both lenses: the writer refuses `SENT_TO_LAB` at `printed` while
-      `reissue_eyes` is set (a one-eye reissue is finished in house), so
-      no in-house lens goes out with a job. `RX_CHANGED` at `printed` with `reissue_eyes`
+      makes both lenses: `decide`'s `SENT_TO_LAB` case refuses it while an
+      eye is in the tray (`reissue_eyes` set and not both eyes), so no
+      in-house lens goes out with a job. A job with both eyes to reissue
+      (both pulled, both spoiled) may go out. **Accepted limit for phase
+      1:** a one-eye reissue whose SKU has no lot available cannot go to
+      the outside lab; it waits in "Lot on hold" for a lot (a receipt or a
+      release), or is cancelled. Tests: both eyes pulled, then
+      `SENT_TO_LAB` allowed; one eye in the tray, refused. `RX_CHANGED` at `printed` with `reissue_eyes`
       set also sets `next_issue_reason` to `remake` (today it does so only
       for the stages in `LENS_CUT`), since the other eye's lens was issued
       for the old prescription. Accepted: that lens may be uncut, and one
@@ -657,7 +662,8 @@ costs an edged lens and hours of the 24; found at Pick it costs a scan.
       refuses the step with `not_allowed`.
    4. The check reads the packet as part of the step and adds no view
       record. `decide` stays pure.
-5. The outside-lab path (`SENT_TO_LAB`) is not affected.
+5. The outside-lab path (`SENT_TO_LAB`) takes no lens scan; it is refused
+   while an in-house lens is in the tray (6.5.2.1).
 
 ### 6.6 Shipped jobs on the overview board
 
@@ -705,26 +711,39 @@ section 4 is this part. Lenses only; frames are not a medical device here.
       because on-hand is only true at a window's end. Proposal: split the
       push.
       1. **The lot list** (`POST /ops-sync/lens-lots`, section 9), any
-         time, with a whole-number `version` that Operations raises on
-         every push (epoch milliseconds, so a restored Operations never
-         goes backwards). Two arrays:
+         time, with a whole-number `version`: Operations sends max(now
+         in milliseconds, last accepted + 1), so versions only rise, even
+         within one millisecond or after a clock step. Each push is the
+         whole state. Two arrays:
          1. `lots`: the lots **with stock**, one row per (lot, SKU):
             `lot_id` (the Operations lot id), `sku`, `lot_no`,
             `manufacturer`, `first_received_at`, `held`.
          2. `held_status`: per lot, `lot_id` and `held`, for every lot
             ever held that has no stock left. It updates `lens_lot.held`
             and never `lens_lot_sku`, so a used-up lot is never offered at
-            Pick but its release still arrives.
+            Pick but its release still arrives. It follows the same
+            `held_version` rule as `lots` and sets it. A row for a lot not
+            in `lens_lot` stores nothing and is listed in the answer as
+            `unknown_lots`. A lot in both arrays is refused (the push).
+            `lots: []` with `held_status` is accepted, and counts as an
+            empty list for 6.7.5.1.1.
+         2a. A lot that leaves both arrays keeps its stored `held`.
          3. A lower version is refused with `409` carrying
             `stored_version`; an equal version with the same content hash
             answers success (a retry after a lost response), with
-            different content it is refused. Operations alerts on any
-            refusal. The version and content hash are kept in a one-row
+            different content it is refused. The hash is over a canonical
+            sorted form of the rows. **On any refusal Operations re-pushes
+            its current full state at `stored_version + 1` at once**, and
+            alerts if that also fails; it also pushes its full state on a
+            schedule, so a lost push heals itself. The version and content hash are kept in a one-row
             table, `lens_lot_list_state`, written in the same transaction.
-         4. A push whose rows for one lot disagree on any per-lot field
-            (`lot_no`, `manufacturer`, `first_received_at`, `held`) is
-            refused. `lot_no` never changes once stored (Operations
-            treats it as fixed), so a recall by lot number always works.
+         4. Only a disagreement on `held` among one lot's rows refuses
+            the push. For `lot_no`, `manufacturer` and `first_received_at`
+            (defined as the lot's earliest receipt, lot level), the push is
+            applied, the stored values are kept when they differ, and the
+            lot is listed in the answer for an alert. So a recall by the
+            stored lot number always works, and a cosmetic fault never
+            stops a hold.
          5. No fixed row cap below what Operations can hold: the cap is a
             setting, and a refusal for size alerts like any other.
       2. **On-hand per lot** (the existing lens-stock route, changed): rows
@@ -732,7 +751,8 @@ section 4 is this part. Lenses only; frames are not a medical device here.
          with the window. No `held`. Rows whose (lot, SKU) is not in
          `lens_lot_sku` are dropped, stored nothing, and listed in the
          answer as `unknown_lots`; Operations alerts on them. A push with
-         every row dropped stores nothing and answers `422`. Dropping is
+         every row dropped keeps the previous snapshot and answers
+         `422`. Dropping is
          safe: the lot shows "not yet counted" until the next push.
    2. **The three tables.**
       1. `lens_lot` (durable): one row per lot, id, lot number,
@@ -751,8 +771,8 @@ section 4 is this part. Lenses only; frames are not a medical device here.
    3. **One writer per table, under a lock.** The lot-list push writes
       `lens_lot`, `lens_lot_sku` and `lens_lot_list_state` in one
       transaction under an advisory lock (as `replaceLensSnapshot` is today), with the version check, so
-      two pushes at once cannot commit out of order. A push whose rows for
-      one lot disagree on `held` is refused. Pick's list (`lens_lot_sku`
+      two pushes at once cannot commit out of order (refusals as item
+      2.1.1.4). Pick's list (`lens_lot_sku`
       joined to `lens_lot`, left-joined to on-hand), the issue check
       (item 4.1), `lot_on_hold` and `heldLotEyes` all read `held` from
       `lens_lot`, so they never disagree. A lot received this morning is
@@ -763,17 +783,22 @@ section 4 is this part. Lenses only; frames are not a medical device here.
    received date are shown. The lot is **chosen from the list, never
    typed**: a typed lot number is the error this prevents. The job card is
    unchanged (it prints before Pick).
-   1. **Available** means: in the current list, not held, and not counted
-      out (its counted figure, snapshot plus usage since, above 0; "not
-      yet counted" is available). Pick lists and prefills only available
-      lots, oldest first; `lot_on_hold` (5.1) and the card rule (3.1.1)
-      use the same test.
+   1. **Available** means: in the current list and not held. The count
+      is not part of it, because it can be low while lenses are on the
+      shelf (a return not booked back, 6.7.4.3; a second receipt before
+      the next window; a count correction). `lot_on_hold` (5.1), the card
+      rule (3.1.1) and the writer use this test.
+      1. Pick lists every available lot: those not counted out (counted
+         figure, snapshot plus usage since, above 0, or not yet counted)
+         oldest first, then counted-out lots, marked "counted 0". It
+         prefills the oldest that is not counted out. Any listed lot can
+         be chosen, so the lot on the envelope in hand is always
+         recordable.
 4. **The writer** (pieces as in 6.5.2).
    1. Refused (`invalid_detail`): a lot that is held, a lot not in the
       current list, or a lot with no row for that piece's SKU.
-   2. Not refused: a lot counted at zero that is still in the current
-      list. The screen does not list it (item 3.1), but the writer does
-      not refuse it, since the count can lag (2.3.3).
+   2. Not refused: a lot counted at zero (item 3.1.1; the count can lag,
+      2.3.3).
    3. `LENS_RETURNED_UNUSED` takes `detail.eyes` (its own parser; no SKU
       and no lot sent). The returnable eyes are the pieces of the job's
       **latest `LENS_ISSUED` event**, as `service.ts` already allows only
@@ -790,7 +815,8 @@ section 4 is this part. Lenses only; frames are not a medical device here.
       frame in 2.5.5). `lab-readiness` scans jobs at `ready` **and**
       `printed` with an eye to issue (6.5.2), which includes a job back at
       `printed` after a spoil. A job is held when an eye to issue has a
-      SKU with no lot available (every lot of it held, or none listed),
+      SKU with no lot available (item 3.1: every listed lot of it held,
+      or none listed),
       with keys `hold-lot:<job id>:<event_seq>` and
       `release-lot:<job id>:<event_seq>` (2.5.5.2a), and released when a
       lot is available again.
@@ -1144,7 +1170,11 @@ New:
     listed, prefilled nor counted as available; an equal-version retry
     with the same content succeeds and with different content is
     refused; an on-hand row for an unknown pair is dropped and reported;
-    a one-eye reissue cannot be sent out; a return takes eyes, only of the latest `LENS_ISSUED`
+    a one-eye reissue cannot be sent out and a both-eyes one can; a counted-0 lot is listed last and can be
+    chosen; a `held_status` release for an unknown lot is reported, not
+    refused; a reordered retry succeeds; a held lot moving from `lots` to
+    `held_status` stays held; an all-dropped on-hand push keeps the
+    previous snapshot; a return takes eyes, only of the latest `LENS_ISSUED`
     event, each to its row's lot; an eye from an earlier issue is
     refused; every
     lot of a SKU held holds an unissued job at `ready` or `printed`, and
