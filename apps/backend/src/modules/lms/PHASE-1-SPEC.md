@@ -125,8 +125,9 @@ Add and PD do not change the SKU.
       key `hold-unstocked:<job id>:<event_seq>` (2.5.5.2a: the job's
       event count at the read, so a later change that is also unstocked
       is held again; a key per job alone would replay forever). HOLD needs no `expected_version` and is
-      allowed at `ready`. A `not_allowed` answer because a person held the
-      job at the same moment is harmless and is not retried.
+      allowed at `ready`. A `conflict` (2.5.5.2a.1) or `not_allowed`
+      answer because a person held the job at the same moment is harmless:
+      the job is looked at again next minute.
    2. **A held job's kind is kept on the job** (`lab_job.hold_kind`,
       nullable), so the board can tell this hold from a person's hold.
       1. The writer (`applyProductionAction`, beside its
@@ -203,9 +204,11 @@ its slot, then types the prescription.
    (`lab_job.frame_product_id`, text, nullable; not prescription data).
    **Jobs from before this:** a module migration cannot use Query, so
    there is no migration. `lab-readiness` fills a missing
-   `frame_product_id` through Query first, using build-packet's own
-   frame-line choice (the one line with `metadata.klear_kind = "frame"`,
-   shared as a function, not copied), and only then checks the slot.
+   `frame_product_id` first, reading the order the way build-packet does
+   (the order module's `retrieveOrder`) and using build-packet's own
+   frame-line choice (exactly one line with `metadata.klear_kind =
+   "frame"`, quantity 1; shared as a function, not copied), and only then
+   checks the slot.
    `ensureCards` does the same before it decides. A job whose frame line
    cannot be found stays null and is held, which is right.
    1. The slot is read from that product through Query wherever it is
@@ -216,8 +219,9 @@ its slot, then types the prescription.
       state for the jobs they list and pass `frame_traced` and
       `lot_available` in, as they pass the packet check. The callers are
       `GET /admin/lab-queue`, `GET /admin/lab-stations/:station`, the
-      "jobs need ops" count and `isOverdue` (board.ts), so a held job never
-      leaks into a station queue.
+      "jobs need ops" count, so a held job never leaks into a station
+      queue. `isOverdue` calls it too; its row type gains the same
+      fields.
    3. No `frame_product_id`, a product that no longer exists, missing
       metadata, a non-number and a number out of range all mean "no
       slot".
@@ -268,13 +272,17 @@ its slot, then types the prescription.
       since, and a replay within one run still writes once.
       1. **The read is checked under the lock.** Every `lab-readiness`
          write sends `detail.read_seq`, the `event_seq` it read. The
-         writer, inside the row lock, answers `conflict` when it differs
+         writer, inside the row lock, **after** the replay lookup (so a
+         replay still returns its earlier result) and beside the
+         `expected_version` check, answers `conflict` when it differs
          from the job's `event_seq`; `lab-readiness` skips the job and
          looks again next minute. So a slow or overlapping run can never
          act on a job that changed since it looked (a person's release or
          hold in between is never undone). HOLD and RELEASE are note
          actions with no `expected_version`, so this is a new check, not
-         the existing one. `key_reused` is also treated as a skip.
+         the existing one. `key_reused` is skipped too, but logged as an
+         error: it means a key was built from changing input, and the job
+         would otherwise be skipped every minute without a word.
    2b. **A person's release stands.** `lab-readiness` does not hold a job
       again when the job's latest `HOLD` or `RELEASE` event is a person's
       `RELEASE` and no `RX_CHANGED` has been recorded since it. Ops
@@ -590,13 +598,16 @@ costs an edged lens and hours of the 24; found at Pick it costs a scan.
    step names: both steps gain `detail.eyes` (`["R"]`, `["L"]` or both;
    required), stored on the job as `lab_job.reissue_eyes` and cleared by
    `LENS_ISSUED`. A **first issue** is `reissue_eyes` null, which means
-   both eyes.
+   both eyes. An eye whose latest issue came from a lot now held is added
+   to the eyes to issue (6.7.5.2.1).
    1. `RX_CHANGED` and `LENS_CUT_CONFIRMED` clear it (both eyes): after a
       new prescription the uncut eye from the old one is wrong too.
       `CANCELLED` clears it. `RX_CHANGED` at `printed` with `reissue_eyes`
       set also sets `next_issue_reason` to `remake` (today it does so only
       for the stages in `LENS_CUT`), since the other eye's lens was issued
-      for the old prescription and is lost. Test: a one-eye spoil, then
+      for the old prescription. Accepted: that lens may be uncut, and one
+      reason books both eyes of the next issue, so the spoiled eye's
+      replacement is booked as a remake too. Test: a one-eye spoil, then
       `RX_CHANGED`, then issue must take both eyes, booked as a remake.
 3. **On the screen.** After the card scan, Pick shows each eye to issue,
    with its expected SKU, shelf position, lot list (6.7.3) and an empty
@@ -745,45 +756,69 @@ section 4 is this part. Lenses only; frames are not a medical device here.
          `hold_kind = lot_on_hold`. So a job a person releases without a
          fix stays visible, not lost in Pick where every issue is refused.
       3. The 24-hour clock keeps running (7.4): overdue is the truth.
-   2. **Pull the lens, issue again.** A job at `printed` with
-      `reissue_eyes` set (the eye not being reissued), or at `lens_issued`,
-      `edged`, `mounted`, `qc_failed` or `qc_passed`, whose latest issue
-      for an eye came from a lot now held is flagged in a new exception
-      column, **"Pull the lens"**, counted in "jobs need ops". The flag
-      clears when that eye is issued again. Outside-lab stages
-      (`sent_to_lab`, `received_from_lab`) are not flagged: ops deal with
-      the outside lab, and the job shows on the recall screen (item 6).
-      1. **A step of its own, `LOT_PULLED`**, not `LENS_SPOILED`: the
+   2. **Pull the lens, issue again.** A job at `lens_issued`, `edged`,
+      `mounted`, `qc_failed` or `qc_passed` whose latest issue for an eye
+      came from a lot now held is flagged in a new exception column,
+      **"Pull the lens"**, counted in "jobs need ops". The flag clears
+      when the lens is pulled (the job is then at `printed`, to be
+      issued). Outside-lab stages (`sent_to_lab`, `received_from_lab`) are
+      not flagged: ops deal with the outside lab, and the job shows on the
+      recall screen (item 6).
+      1. **At `printed` no step is needed.** A job back at Pick after a
+         one-eye spoil whose other eye came from a held lot: the writer's
+         eyes to issue (6.5.2) are `reissue_eyes` **plus** any eye whose
+         latest issue row has a lot held now (the writer already reads the
+         lot list for 6.7.4.1). Pick shows that eye too, with "Its lens
+         came from a held lot: take it out of the tray". Nothing else
+         changes at `printed`, so there is no step there and no flag.
+      2. **A step of its own, `LOT_PULLED`**, not `LENS_SPOILED`: the
          reason is not typed, so nobody can type "lot on hold" to skip a
-         remake. `detail.eyes` names the eyes to pull.
+         remake. It is a **stage action** (in `STAGE_ACTIONS`, so it
+         needs `expected_version`), always to `printed`, from the five
+         stages above. `detail.eyes` names the eyes; `decide` parses them
+         and sets `reissue_eyes` to them.
          1. **The writer checks it** under the row lock, before `decide`:
             each named eye's latest issue row has a lot that is held now,
-            else `not_allowed`. `decide` only checks the stage.
-         2. **Offered** through `alsoOffered` (board.ts), from the "Pull
-            the lens" flag, not through `decide`'s sample, so it shows only
-            on flagged jobs. `SAMPLE_DETAIL` has no entry for it.
-         3. **Effects.** At `lens_issued` to `qc_passed`: to `printed`,
-            `reissue_eyes` = the named eyes. At `printed`: no `to_stage`
-            (no new stage, `stage_since` unchanged, no projection), and
-            the named eyes are added to `reissue_eyes`; refused when
-            `reissue_eyes` is null or already holds that eye.
-            `remake_count` is not changed. `next_issue_reason` is left as
-            it is when it is `remake` (a warranty remake keeps its reason),
-            otherwise set to `spoilage_replacement`. Lot pulls are told
-            apart from spoilage in the reports by the `LOT_PULLED` event.
-         4. **The customer is not told.** `projectedState("printed",
+            else `not_allowed`.
+         2. **Not blocked by a hold.** The on-hold guard (production.ts,
+            which refuses a person's stage action on a held job) exempts
+            `LOT_PULLED`, as a safety pull: a job can be held and
+            flagged at once, and making ops release it first would, under
+            2.5.5.2b, also stop the system holding it again.
+         3. **Offered only on flagged jobs.** `offeredActions` leaves it
+            out, as it leaves out the `PACKET_*` actions, and the two board
+            tests that tie offered actions to `decide` carve it out. The
+            production route works out the flag (it reads the job's latest
+            issue rows and the lot list) and passes it into `alsoOffered`
+            as `lot_pull: ["L"]` or null; this key is passed to lab
+            accounts too (today the route fixes their `also` values except
+            `packet`). `LOT_PULLED` joins `LAB_ACTIONS` and `OPS_ACTIONS`
+            (production-http.ts). `SAMPLE_DETAIL` has no entry for it.
+         4. **Effects.** To `printed`, `reissue_eyes` = the named eyes;
+            `remake_count` unchanged; `next_issue_reason` =
+            `spoilage_replacement`, the same as `LENS_SPOILED` today, even
+            inside a warranty remake (it is the stock reason for the
+            replacement piece, not what the customer sees). Lot pulls are
+            told apart from spoilage in the reports by the `LOT_PULLED`
+            event.
+         5. **The customer is not told.** `projectedState("printed",
             "LOT_PULLED")` is null, so nothing new is sent; the next step
             (`LENS_ISSUED`) sends "in production" as usual. A customer who
             had seen "QC passed" sees "in production" again, which is
             true.
-         5. **Where it is done.** Exception jobs stay out of station
+         6. **Where it is done.** Exception jobs stay out of station
             queues (6.2.3), so the pull is done from the job page (ops) or
             by scanning the card at any station, which shows a "Pull the
             lens: R" banner with the step.
-         6. Tests: refused when the lot is not held; refused at `printed`
-            with `reissue_eyes` null; a warranty remake keeps `remake` and
-            sends no customer message; `remake_count` unchanged.
-      2. 6.1.3 stands: `LENS_SPOILED` is not offered at `qc_failed`, and
+         7. **Column order.** `boardColumn` puts "Pull the lens" after
+            "Lot on hold" and before `on_hold`, so a held, flagged job
+            shows as "Pull the lens", the thing to do.
+         8. Tests: refused when the lot is not held; accepted on a held
+            job; `remake_count` unchanged; no customer message; the
+            transition-table test lists it like `LENS_SPOILED` (five
+            stages to `printed`); at `printed` after a one-eye spoil, an
+            issue missing the held-lot eye is refused.
+      3. 6.1.3 stands: `LENS_SPOILED` is not offered at `qc_failed`, and
          its stages do not change.
    3. A job at `packed`, `labelled` or `delivered` goes on the recall list
       (item 6).
@@ -884,8 +919,9 @@ section 4 is this part. Lenses only; frames are not a medical device here.
    only where the retention job already blanks it. The packet hash is a
    one-way digest of the whole packet, not of the prescription alone.
 3. No lens SKU columns on `lab_job` (2.1).
-4. A new step, `LOT_PULLED` (6.7.5.2.1), in `production.ts` with its
-   rules, its `projectedState` case and tests.
+4. A new stage action, `LOT_PULLED` (6.7.5.2.2), in `production.ts` with
+   its rules, its exemption from the on-hold guard, its `projectedState`
+   case and tests; the `ACTIONS` count test changes.
 4a. A new note action, `CARD_DESTROYED` (3.3), in `production.ts` with its
    rules and tests.
 5. `LAB_SEES` gains `due_at`, `due_at_estimated` and the card flags, so a
@@ -898,8 +934,8 @@ section 4 is this part. Lenses only; frames are not a medical device here.
    `lab_usage.lot_id` and `lab_usage.eye` (required on lens issue rows once
    6.7 ships); `lab_recall_access`; `hold_kind` gains `lot_on_hold`.
 9. `lab_job.reissue_eyes` (text array, nullable; 6.5.2) and
-   `lab_job.frame_product_id` (text, nullable; 2.5.2), the latter
-   backfilled for open jobs from the order's frame line.
+   `lab_job.frame_product_id` (text, nullable; 2.5.2), the latter filled
+   for older jobs by `lab-readiness` and `ensureCards`, not a migration.
 
 All go through `medusa db:generate` and the module snapshot.
 
@@ -993,7 +1029,7 @@ New:
     releasing a lot releases it; a person's release leaves it in "Lot on
     hold"; an absent list holds nothing; a lot list with an older version
     is refused; a held lot flags an issued, unpacked job until that eye is
-    reissued (`LOT_PULLED` cases in 6.7.5.2.1.6); an empty list is
+    pulled (`LOT_PULLED` cases in 6.7.5.2.2.8); an empty list is
     treated as absent; neither lot
     column reaches the ops alert feed; the recall
     finds every job and contact for a lot after the prescription is
