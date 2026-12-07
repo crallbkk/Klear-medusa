@@ -602,8 +602,9 @@ costs an edged lens and hours of the 24; found at Pick it costs a scan.
    both eyes. `LOT_PULLED` adds eyes to it (6.7.5.2.4).
    1. `RX_CHANGED` and `LENS_CUT_CONFIRMED` clear it (both eyes): after a
       new prescription the uncut eye from the old one is wrong too.
-      `CANCELLED` and `SENT_TO_LAB` clear it (the outside lab makes the
-      job). `RX_CHANGED` at `printed` with `reissue_eyes`
+      `CANCELLED` and `SENT_TO_LAB` clear it. Rule for ops: the outside
+      lab always makes both lenses; a job with an in-house lens is never
+      sent out with it. `RX_CHANGED` at `printed` with `reissue_eyes`
       set also sets `next_issue_reason` to `remake` (today it does so only
       for the stages in `LENS_CUT`), since the other eye's lens was issued
       for the old prescription. Accepted: that lens may be uncut, and one
@@ -694,40 +695,52 @@ section 4 is this part. Lenses only; frames are not a medical device here.
    push, ingest of feed v1 and v2) ships first; this part deploys after it;
    then Operations refuses v1 for lenses. Both must be live before the
    first lens receipt, so there is nothing to backfill.
-2. **What Operations sends.** `lens_lot_snapshot` replaces
-   `lens_stock_snapshot`: one row per (lot, SKU) with `sku`, `lot_id` (the
-   Operations lot id), `lot_no`, `manufacturer`, `first_received_at`,
-   `on_hand`. `held` is per lot, not per row, and comes only from the lot
-   list (item 2.1). `lensStock()` works per lot: the snapshot plus usage
-   since `as_of`. One lot can cover several SKUs.
+2. **What Operations sends: two pushes, three tables.** It replaces
+   `lens_stock_snapshot`. One lot can cover several SKUs.
    1. **Conflict to settle with Operations before build.** The design has
       Operations push on every receipt, hold and release, during the day.
       The current snapshot route refuses that: `as_of` must be a closed
       day (`not_yet_closed`) that ends a release window (`not_a_release`),
       because on-hand is only true at a window's end. Proposal: split the
-      push. The **lot list** (lot id, SKU, lot number, manufacturer, first
-      received, held) may arrive at any time with a whole-number `version`
-      that Operations raises on every push (an older or equal version is
-      refused); **on-hand per lot** keeps today's rule, arrives with the
-      window and carries no `held`. Operations keeps every lot that has
-      stock **or is held** in the list, so a later release always arrives.
-      1. **One writer for `held`.** The lot-list push is written in one
-         transaction under an advisory lock (as `replaceLensSnapshot` is
-         today): the version check, the list, and the `lens_lot` upsert
-         together, so two pushes at once cannot commit out of order. A
-         push whose rows for one lot disagree on `held` is refused.
-         Pick's lot list, the issue check (item 4.1), `lot_on_hold` and
-         `heldLotEyes` all read `held` from `lens_lot`, so they never
-         disagree. A new ops-sync route (section 9); the on-hand route's
-         contract changes too (it gains `lot_id` and loses `held`). A lot received this morning is then pickable at once, with
-      an on-hand of "not yet counted".
-   2. **A durable lot table.** The snapshot is replaced whole, so a used-up
-      lot drops out of it. `lens_lot` (new) keeps every lot ever pushed: id
-      (the Operations lot id), lot number, manufacturer, first received,
-      its latest `held` and the `held_version` it came with. Upserted from
-      every lot-list push (only when the push's version is higher than
-      `held_version`), never deleted or blanked. The recall
-      (item 6) resolves a lot number through it.
+      push.
+      1. **The lot list** (`POST /ops-sync/lens-lots`, section 9), any
+         time, with a whole-number `version` that Operations raises on
+         every push. Rows: `lot_id` (the Operations lot id), `sku`,
+         `lot_no`, `manufacturer`, `first_received_at`, `held`. A lower
+         version is refused; an equal version with the same content
+         answers success (a retry after a lost response), with different
+         content it is refused. Operations alerts on any refusal (a reset
+         counter would otherwise stop holds reaching Medusa).
+      2. **On-hand per lot** (the existing lens-stock route, changed): rows
+         of (`lot_id`, `sku`, `on_hand`), keeping today's `as_of` rules,
+         with the window. No `held`. A `lot_id` not yet in `lens_lot` is
+         refused for that row (the lot list always comes first).
+      3. **What Operations keeps in the lot list:** every lot that has
+         stock, and **every lot that was ever held**, whatever its stock,
+         so a release of a used-up lot still arrives.
+   2. **The three tables.**
+      1. `lens_lot` (durable): one row per lot, id, lot number,
+         manufacturer, first received, `held` and `held_version`. Upserted
+         from every lot-list push (`held` only when the push's version is
+         higher than `held_version`), never deleted or blanked. The recall
+         (item 6) resolves a lot number through it.
+      2. `lens_lot_sku`: the (lot, SKU) pairs of the latest lot list,
+         replaced whole by each lot-list push. This is **"the current
+         list"** wherever the spec says so (Pick's list, item 4.1,
+         6.7.5.1).
+      3. `lens_lot_snapshot`: (lot, SKU, `on_hand`, `as_of`), replaced
+         whole by each on-hand push, as today. `lensStock()` works per lot:
+         the snapshot plus usage since `as_of`. A pair with no on-hand row
+         shows "not yet counted".
+   3. **One writer per table, under a lock.** The lot-list push writes
+      `lens_lot` and `lens_lot_sku` in one transaction under an advisory
+      lock (as `replaceLensSnapshot` is today), with the version check, so
+      two pushes at once cannot commit out of order. A push whose rows for
+      one lot disagree on `held` is refused. Pick's list (`lens_lot_sku`
+      joined to `lens_lot`, left-joined to on-hand), the issue check
+      (item 4.1), `lot_on_hold` and `heldLotEyes` all read `held` from
+      `lens_lot`, so they never disagree. A lot received this morning is
+      pickable at once, with an on-hand of "not yet counted".
 3. **Pick records a lot per piece.** Beside each eye's SKU, shelf position
    and scan tick (6.5), a list of that SKU's lots not held, oldest
    `first_received_at` first, prefilled with the first. Lot number and
@@ -778,7 +791,10 @@ section 4 is this part. Lenses only; frames are not a medical device here.
          eye is in the tray when it is not in `reissue_eyes` and it has a
          latest issue row after the job's latest `SENT_TO_LAB`. This
          includes the eye a one-eye warranty remake keeps from the
-         returned glasses: that lens is going back to the customer, so a
+         returned glasses (**to confirm with Chris:** a one-eye warranty
+         remake always takes the glasses back; if not, the screen says
+         "issue a new L" and the pull is only recorded): that lens is
+         going back to the customer, so a
          held lot stops it too. Outside-lab stages are not checked, but
          `SENT_TO_LAB` itself is blocked (item 2), so no job leaves for
          the outside lab with a held-lot lens.
@@ -789,9 +805,9 @@ section 4 is this part. Lenses only; frames are not a medical device here.
             `FRAME_DAMAGED` rows and returns are skipped; old rows can
             carry no lot (6.7.1), so nothing is missed.
          2. One shared, pure helper, `heldLotEyes(job, latest issue rows,
-            held lots)`, answers this for the writer, the production route
+            seq of the latest SENT_TO_LAB, held lots)`, answers this for the writer, the production route
             and every `boardColumn` caller.
-         3. **Held lots are read from `lens_lot`** (6.7.2.2), which is
+         3. **Held lots are read from `lens_lot`** (6.7.2.2.1), which is
             never emptied. So a missing or empty lot list (6.7.5.1.1) never
             makes a held lot look released.
       2. **The writer refuses forward steps.** Under the row lock, while
@@ -804,7 +820,9 @@ section 4 is this part. Lenses only; frames are not a medical device here.
          sits after the replay lookup, beside `expected_version`, so a
          step that committed before the hold arrived still replays.
          1. Still allowed: `LOT_PULLED`; `LENS_SPOILED`; `REMAKE_STARTED`
-            from `qc_failed`, which the writer refuses unless its `eyes`
+            from `qc_failed`, which the writer refuses (`invalid_detail`;
+            the screens walk's `GOOD.REMAKE_STARTED` names both eyes)
+            unless its `eyes`
             cover `heldLotEyes` (the form prefills them; a QC failure is
             still booked as a remake); `HOLD`, `RELEASE`, `RX_CHANGED`,
             `CANCELLED` and the notes.
@@ -816,9 +834,9 @@ section 4 is this part. Lenses only; frames are not a medical device here.
       3. **On the board.** `boardColumn` gains an input, `pull_eyes` (the
          helper's answer), passed by the same callers as `frame_traced`
          (2.5.2.2). A job with `pull_eyes` not empty is in the new
-         exception column **"Pull the lens"**, after "Lot on hold" and
-         before `on_hold` (so a job a person also holds shows as the thing
-         to do), counted in "jobs need ops", and kept out of station
+         exception column **"Pull the lens"**, before "Lot on hold" and
+         `on_hold` (so a job that is also held, or also waiting for a lot,
+         shows the step ops can take now), counted in "jobs need ops", and kept out of station
          queues (6.2.3).
       4. **The step, `LOT_PULLED`**, not `LENS_SPOILED`: the reason is not
          typed, so nobody can type "lot on hold" to skip a remake.
@@ -879,7 +897,11 @@ section 4 is this part. Lenses only; frames are not a medical device here.
          `SENT_TO_LAB` is refused with a held-lot lens in the tray; a job
          held for `lot_on_hold` can still be pulled and stays held; an older
          lot-list version, or two pushes at once, never un-hold a lot; a
-         `PACKED` replayed after the hold arrived returns its result;
+         `PACKED` replayed after the hold arrived returns its result; a
+         lot held then released at zero stock is released in Medusa; a
+         push whose rows for one lot disagree on `held` is refused; an
+         on-hand push arriving after the lot list does not remove a lot
+         received this morning;
          `REMAKE_STARTED` not covering the held eye is refused;
          `remake_count` unchanged; no
          customer message; the transition table lists it; the job page
@@ -998,8 +1020,9 @@ section 4 is this part. Lenses only; frames are not a medical device here.
 6. Storefront: `klear_paid_at` on order metadata (7.1).
 7. Frame products (not variants): `edger_trace_slot` in product metadata
    (2.5). No migration; it is entered in Medusa admin.
-8. Lots (6.7): `lens_lot_snapshot` replaces `lens_stock_snapshot`; the
-   lot list's `version`; `lens_lot` (durable, never deleted);
+8. Lots (6.7.2): `lens_lot` (durable, never deleted), `lens_lot_sku`
+   (the current list) and `lens_lot_snapshot` (on-hand) replace
+   `lens_stock_snapshot`; the lot list's `version`;
    `lab_usage.lot_id` and `lab_usage.eye` (nullable columns, because of
    old rows; the writer requires both on every new lens issue row);
    `lab_recall_access`; `hold_kind` gains `lot_on_hold`; `lens_lot.held`
@@ -1025,7 +1048,7 @@ New:
 | `POST /admin/lab-jobs/:id/reprint` | Queue a reprint with a reason | lab and ops |
 | `GET /admin/lens-recall?lot=` | Jobs and contacts for a lot, CSV export, every use recorded (6.7.6) | ops only, never lab |
 | `GET /admin/lab-jobs/find?q=` | Open a job by reference; order id for ops only (6.6.2) | lab and ops |
-| `POST /ops-sync/lens-lots` | The lot list with its `version`, any time (6.7.2.1); the on-hand route changes with it | ops-sync secret |
+| `POST /ops-sync/lens-lots` | The lot list with its `version`, any time (6.7.2.1); the on-hand route changes with it | a new secret, `KLEAR_LENS_LOTS_SECRET` (the lens-stock secret opens only its own route) |
 
 1. The `/admin` routes join the lab gate's list (`LAB_MAY_REACH`) and both
    of its tests.
