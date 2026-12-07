@@ -188,34 +188,57 @@ frame shapes in numbered memory slots. The technician recalls the shape by
 its slot, then types the prescription.
 
 1. **Traced once per frame model, not per job.** Klear sells stock frame
-   models; every frame of one model has the same shape. When a new model
-   arrives, someone traces it on the ST-1200 PLUS, saves it to an edger
-   slot, and records the slot on the frame's product variant in Medusa
-   admin: variant metadata `edger_trace_slot`, a whole number from 1 to the
-   edger's slot count. **To confirm on the machine:** how many slots the
-   ALE-1200 holds (Chris thinks about 500); the upper bound is a setting.
-2. **Read, never stored on the job.** The slot is looked up from the
-   packet's frame SKU whenever the packet is read (as the lens SKU is,
-   2.4), so recording a slot later fixes every waiting job. Missing
-   metadata, a non-number and a number out of range all mean "no slot".
+   models; every frame of one model has the same shape, whatever its
+   colour. When a new model arrives, someone traces it on the ST-1200
+   PLUS, saves it to an edger slot, and records the slot on the frame's
+   **product** (not each colour variant) in Medusa admin: product metadata
+   `edger_trace_slot`, a whole number from 1 to the edger's slot count.
+   **To confirm on the machine:** how many slots the ALE-1200 holds (Chris
+   thinks about 500); the upper bound is a setting.
+2. **Which product.** The packet's `frame_sku` can come from line metadata
+   (`klear_sku`) rather than the variant (`build-packet.ts`), so the slot
+   is not looked up by SKU. The packet build already has the order line's
+   variant; it records that variant's **product id** on the job
+   (`lab_job.frame_product_id`, text, nullable; not prescription data).
+   1. The slot is read from that product through Query wherever it is
+      needed: `lab-readiness`, `ensureCards` (3.1), the packet route and
+      the card build. It is never stored on the job, so recording a slot
+      later fixes every waiting job.
+   2. `boardColumn` stays pure: the queue route reads the slots for the
+      jobs it lists and passes a `frame_traced` yes or no in, as it passes
+      the packet check.
+   3. No `frame_product_id`, a product that no longer exists, missing
+      metadata, a non-number and a number out of range all mean "no
+      slot".
 3. **No slot holds the job**, by the same machinery as an unstocked lens
    (2.3.5): `lab-readiness` records a system `HOLD` with `detail: { reason:
    "frame not traced", kind: "frame_not_traced" }` and the key
    `hold-untraced:<job id>:<packet hash>`, and releases its own hold (key
    `release-untraced:<job id>:<packet hash>`) once a slot is recorded. No
-   card prints while it is held.
-   1. **Lens first.** A job whose lens is also unstocked is held only as
-      `lens_not_stocked`. Once that hold is released, the next run holds
-      it for the frame if it still has no slot.
-   2. Each self-release releases only a hold of its own kind, never the
-      other kind and never a person's hold.
-   3. The writer's refusal of a person's HOLD that sends `kind`
-      (2.3.5.2.1) covers both kinds.
+   card prints without a slot (3.1.1), so the card cannot race the hold.
 4. **A new exception column, "Frame not traced"**, by the same rule as
    2.3.5.3: at `ready` with no slot, or on hold with `hold_kind =
    frame_not_traced`. `boardColumn` checks it right after "Lens not
    stocked", under the same `packetProblem` guard. It counts in "jobs need
-   ops", and the ops alert feed reports it with kind `frame_not_traced`.
+   ops" and in the ops alert feed (kind `frame_not_traced`: a frame model
+   reveals no prescription).
+5. **System holds, all kinds** (`lens_not_stocked`, `frame_not_traced`,
+   `lot_on_hold` from 6.7):
+   1. **Precedence**: lens, then frame, then lot. A job is held for the
+      first kind that applies.
+   2. **Re-checked while held.** `lab-readiness` also looks at jobs held
+      by the system. If a higher kind now applies (a changed prescription
+      that is unstocked, say), it releases and holds again under the
+      right kind, with that kind's keys (the packet hash in the key makes
+      them new). If no kind applies, it releases.
+   3. **The self-release is checked under the lock.** A system `RELEASE`
+      sends `detail.kind`; the writer, inside the job's row lock, refuses
+      it with `not_allowed` unless that equals the job's `hold_kind`. A
+      person's hold that lands between `lab-readiness` reading the job and
+      releasing it is then never released by the system. A person's
+      `RELEASE` sends no kind and releases any hold, as today.
+   4. The writer's refusal of a person's HOLD that sends `kind`
+      (2.3.5.2.1) covers every kind.
 
 ---
 
@@ -225,7 +248,9 @@ its slot, then types the prescription.
 
 1. A job **can have a card** when the packet route would show it
    (`packetProblem` is null, which covers `queued`, `submitting`,
-   `submitted`, and not blanked) and both lens SKUs are found. The first
+   `submitted`, and not blanked), both lens SKUs are found, the frame has
+   an edger trace slot (2.5), and each lens SKU has a lot available (6.7.5;
+   not checked while the lot list is absent). The first
    card is printed when, in addition, the stage is `ready`, the job is not on
    hold and no cut question is open.
 2. **What queues a card.** One function, `ensureCards`, run at the start of
@@ -384,7 +409,8 @@ label printer with crisp barcodes.
    full id.
 2. A USB scanner that types like a keyboard sends the id and Enter.
 3. Every lab screen listens for a scan: a burst of characters ending in
-   Enter within about 100 ms, starting with `labjob_`. Typing in a text box
+   Enter within about 100 ms, starting with `labjob_` (a job card) or, at
+   Pick, `LENS-` (a lens, 6.5). Typing in a text box
    is not a scan.
 4. A scan opens the job **at the current station** (6.3) through the
    existing `GET /admin/lab-jobs/:id`. No new lookup route is needed.
@@ -421,7 +447,8 @@ label printer with crisp barcodes.
    `lens_issued`, `edged` and `mounted`, so a lens found spoiled at QC is a
    remake. (Revision 7 said lens spoiled was offered at `qc_failed`; the
    code does not allow it.) The reason for `QC_FAILED` is typed (free
-   text); fixed reason codes are phase 2.
+   text); fixed reason codes are phase 2. (6.7.5.2 adds `qc_passed` to
+   `LENS_SPOILED`'s stages, for a lens pulled because its lot is held.)
 4. Outside-lab stages have no station. Jobs in them still show on the
    overview board, which stays.
 5. The person picks a station once; the browser remembers it. A switch at
@@ -435,7 +462,7 @@ label printer with crisp barcodes.
    SKU is packet data too, so it is not in the list either. What a station
    needs appears after a scan, which records a view.
 3. Held jobs and exception columns (packet failed, waiting for
-   prescription, lens not stocked, frame not traced, card not printed, replace card, pull and
+   prescription, lens not stocked, frame not traced, lot on hold, pull the lens, card not printed, replace card, pull and
    shred, cut question) do not appear in station queues. Every station shows
    a count at the top: "3 jobs need ops".
 4. Refreshes every 15 seconds and after every step.
@@ -446,8 +473,9 @@ label printer with crisp barcodes.
    packet route and is **recorded** as a view, as today. It checks the
    job's status before showing anything (README: a job at `ready` with
    status `pending_rx` holds an old packet).
-   1. The packet route gains two computed fields, the lens SKU per eye and
-      the minus-cylinder prescription, added to the named list a lab
+   1. The packet route gains three computed fields, the lens SKU per eye,
+      the minus-cylinder prescription and the frame's edger trace slot
+      (2.5), added to the named list a lab
       account is given (`LAB_SEES_OF_PACKET` in `production-http.ts`).
    2. **The lab screens drop the customer's name, phone and address too**
       (Chris, 2026-12-05). They are removed from the named list a lab
@@ -467,8 +495,11 @@ label printer with crisp barcodes.
       tick per eye as each lens is scanned (6.5), and the lot list per
       piece (6.7).
    2. Edge: the edger trace slot first (2.5), then SPH, CYL, AXIS (minus
-      cylinder), PD and OC height per eye to type into the ALE-1200, in
-      the edger's order, and "mark R and L before deblocking".
+      cylinder) and PD per eye to type into the ALE-1200, in the edger's
+      order, and "mark R and L before deblocking". **No OC height:** the
+      packet has none (`PrescriptionData` holds SPH, CYL, AXIS, ADD and PD).
+      **Open with Chris:** whether single vision is centred on the boxed
+      centre (the edger's default) or a fitting height is collected.
    3. Mount: the frame.
    4. QC: the prescription to compare with the LM-700 reading (minus
       cylinder, as cut). The technician compares by eye in phase 1; the
@@ -500,42 +531,60 @@ costs an edged lens and hours of the 24; found at Pick it costs a scan.
    lens envelope". **To decide before build:** whether every envelope gets
    a Klear SKU label at goods-in, or the technician scans the shelf label.
    A shelf-label scan proves the right bin, not the right envelope.
-2. **On the screen.** After the card scan, Pick shows R and L, each with
-   its expected SKU and an empty tick. A lens scan (a burst starting
-   `LENS-` and ending in Enter, detected as in 5.3) fills the tick of an
-   eye still waiting for that SKU, R first. The same SKU for both eyes
-   needs two scans.
+2. **Each piece has an eye.** `LENS_ISSUED` sends `detail.lenses` as
+   `[{ eye: "R" | "L", sku, lot_id }]` (lot from 6.7), and each `lab_usage`
+   row gets `eye` and `lot_id`. The eyes to issue are both at a first
+   issue; after `LENS_SPOILED` or `REMAKE_STARTED` they are the eyes that
+   step names: both steps gain `detail.eyes` (`["R"]`, `["L"]` or both;
+   required), stored on the job as `lab_job.reissue_eyes` and cleared by
+   `LENS_ISSUED`.
+3. **On the screen.** After the card scan, Pick shows each eye to issue,
+   with its expected SKU, shelf position, lot list (6.7.3) and an empty
+   tick. A lens scan (5.3) fills the tick of an eye still waiting for that
+   SKU, R first. The same SKU for both eyes needs two scans.
    1. A SKU that fits no waiting eye: the refusal sound and flash, "Wrong
-      lens: LENS-… is not for this job. Put it back." Nothing is recorded.
+      lens. Put it back." Nothing is recorded.
    2. A lens scan with no job open is refused the same way.
    3. A damaged label: the SKU may be typed in the same box, and is
       checked the same way.
-   4. Done is offered only when every eye being issued is ticked.
-3. **The writer enforces it**; the screen only helps (6.3.5).
-   `applyProductionAction`, for `LENS_ISSUED`, works out the job's SKU per
-   eye from the stored packet (2.4) and refuses with `invalid_detail`
-   unless the issued SKUs, counted, fit that pair:
-   1. At the first issue (`next_issue_reason = order`), both lenses, equal
-      to the pair in either order.
-   2. After a spoiled lens or a remake, one or two lenses, each one of the
-      pair, no SKU more times than the eyes that need it.
+   4. Done is offered only when every eye to issue is ticked.
+4. **The writer enforces it**; the screen only helps (6.3.5).
+   1. **Parsing.** `decide` parses the new shape (`skuList` becomes a
+      parser of `{ eye, sku, lot_id }`, one piece per eye, no eye twice).
+      `SAMPLE_DETAIL.LENS_ISSUED` becomes `[{ eye: "R", sku: "SAMPLE",
+      lot_id: "SAMPLE" }]`, so `wouldAccept` and `offeredActions` keep
+      working. `UsageLine` and the usage insert gain `eye` and `lot_id`.
+      The existing job page, which sends prefilled SKU strings, changes to
+      the new shape; a bare string is refused.
+   2. **Checking.** `applyProductionAction`, before `decide`, works out the
+      job's SKU per eye from the stored packet (2.4) and refuses with
+      `invalid_detail` unless the pieces are exactly the eyes to issue
+      (item 2) and each piece's SKU is that eye's SKU. The refusal says
+      "not this job's lens" and never names the expected SKU.
    3. A packet the packet route would not show (`packetProblem` not null)
       refuses the step with `not_allowed`.
-   4. `decide` stays pure: the writer checks before calling it. The check
-      reads the packet as part of the step and adds no view record.
-4. `LENS_ISSUED` records the scanned SKUs in `detail.lenses`, each with
-   the lot chosen for it (6.7), and books one usage row per lens. The outside-lab path (`SENT_TO_LAB`)
-   is not affected.
+   4. The check reads the packet as part of the step and adds no view
+      record. `decide` stays pure.
+5. The outside-lab path (`SENT_TO_LAB`) is not affected.
 
 ### 6.6 Shipped jobs on the overview board
 
 1. `GET /admin/lab-queue` already leaves out delivered and cancelled jobs.
    It also leaves out a `labelled` job, except on the day it was labelled
-   (Asia/Bangkok, until midnight), when it shows under **"Shipped today"**,
-   and while it is overdue (`OVERDUE_AFTER_HOURS.labelled`: no delivery 3
-   days after labelling), so a lost parcel still shows.
-2. A search box on the board opens any job, shown or not, by its full or
-   short reference; an ops account may also use the order id.
+   (Asia/Bangkok, from midnight) and while it is overdue
+   (`OVERDUE_AFTER_HOURS.labelled`: no delivery 72 hours after labelling),
+   so a lost parcel still shows.
+   1. The filter is in `listQueue`'s query, not applied after it: old
+      `labelled` jobs sort first (oldest `stage_since`) and would
+      otherwise fill `QUEUE_LIMIT`.
+   2. The board shows them in a column keyed `shipped_today`, titled
+      "Shipped today" (overdue ones too, flagged). `boardColumn` still
+      returns `labelled`; the board maps it.
+2. **A search box** on the board opens any job, shown or not. New route
+   `GET /admin/lab-jobs/find?q=`: a full reference (`labjob_…`) or short
+   reference (`lab-` and 8 characters) for any account; an order id for
+   ops accounts only. A lab account's order-id search answers "not found",
+   the same as no match, so it cannot confirm an order-to-job link.
 
 ### 6.7 Lens lots
 
@@ -550,7 +599,7 @@ section 4 is this part. Lenses only; frames are not a medical device here.
    push, ingest of feed v1 and v2) ships first; this part deploys after it;
    then Operations refuses v1 for lenses. Both must be live before the
    first lens receipt, so there is nothing to backfill.
-2. **The lot list from Operations.** `lens_lot_snapshot` replaces
+2. **What Operations sends.** `lens_lot_snapshot` replaces
    `lens_stock_snapshot`: one row per (lot, SKU) with `sku`, `lot_id` (the
    Operations lot id), `lot_no`, `manufacturer`, `first_received_at`,
    `on_hand`, `held`. `lensStock()` works per lot: the snapshot plus usage
@@ -560,66 +609,91 @@ section 4 is this part. Lenses only; frames are not a medical device here.
       The current snapshot route refuses that: `as_of` must be a closed
       day (`not_yet_closed`) that ends a release window (`not_a_release`),
       because on-hand is only true at a window's end. Proposal: split the
-      push. The **lot list and holds** (lot id, SKU, lot number,
-      manufacturer, first received, held) may arrive at any time and
-      replace the list; **on-hand per lot** keeps today's rule and arrives
-      with the window. A lot received this morning is then pickable at
-      once, with an on-hand of "not yet counted".
+      push. The **lot list** (lot id, SKU, lot number, manufacturer, first
+      received, held) may arrive at any time with a whole-number `version`
+      that Operations raises on every push (an older or equal version is
+      refused); **on-hand per lot** keeps today's rule and arrives with the
+      window. A lot received this morning is then pickable at once, with
+      an on-hand of "not yet counted".
+   2. **A durable lot table.** The snapshot is replaced whole, so a used-up
+      lot drops out of it. `lens_lot` (new) keeps every lot ever pushed: id
+      (the Operations lot id), lot number, manufacturer, first received.
+      Upserted from every push, never deleted or blanked. The recall
+      (item 6) resolves a lot number through it.
 3. **Pick records a lot per piece.** Beside each eye's SKU, shelf position
-   and scan tick (6.5), a list of that SKU's lots, oldest
-   `first_received_at` first among lots not held, prefilled with the
-   first. Lot number and received date are shown. The lot is **chosen
-   from the list, never typed**: a typed lot number is the error this
-   prevents. A job can issue the same SKU twice; each piece has its own
-   lot. The job card is unchanged (it prints before Pick).
-4. **The writer.** `LENS_ISSUED` takes `detail.lenses` as `[{ sku, lot_id
-   }]` (a bare SKU string is refused once this ships). Each `lab_usage`
-   row gets `lot_id`.
+   and scan tick (6.5), a list of that SKU's lots not held, oldest
+   `first_received_at` first, prefilled with the first. Lot number and
+   received date are shown. The lot is **chosen from the list, never
+   typed**: a typed lot number is the error this prevents. The job card is
+   unchanged (it prints before Pick).
+4. **The writer** (pieces as in 6.5.2).
    1. Refused (`invalid_detail`): a lot that is held, a lot not in the
-      list, or a lot with no row for that SKU.
-   2. Not refused: a lot at zero on hand. The screen warns; the snapshot
-      can lag (2.3.3).
-   3. `LENS_RETURNED_UNUSED` returns to the lot it was issued from: the
-      writer reads the lot from the issue rows, so the screen sends none.
+      current list, or a lot with no row for that piece's SKU.
+   2. Not refused: a lot at zero on hand. The screen warns; the count can
+      lag (2.3.3).
+   3. `LENS_RETURNED_UNUSED` returns each eye's piece to the lot of that
+      eye's latest issue row: the writer reads it, so the screen sends
+      none. Eyes make this unambiguous even when one SKU came from two
+      lots.
    4. Spoilage and remakes need no new rule: the spoiled piece's lot is
       on its own row, and the replacement issue picks a lot again.
 5. **A lot on hold, effects on open jobs.**
-   1. A job at `ready` or `printed`, not yet issued, with an eye whose SKU
-      has no lot available (every lot held, or none listed): system
-      `HOLD`, kind `lot_on_hold`, keys `hold-lot:<job id>:<packet
-      hash>:<list version>` and `release-lot:<job id>:<packet hash>:<list
-      version>` (the list version in the key, so a second hold after a
-      release is not swallowed by a replay). Checked after the lens and
-      frame holds (2.3.5, 2.5). New exception column **"Lot on hold"**.
-      The 24-hour clock keeps running (7.4): overdue is the truth.
-   2. A job issued from a held lot and not yet packed is flagged **"Pull
-      the lens, issue again"**, an exception column that counts in "jobs
-      need ops". The step is `LENS_SPOILED` with reason "lot on hold"
-      (back to Pick), allowed today at `lens_issued`, `edged` and
-      `mounted`; at `qc_failed` it is `REMAKE_STARTED`. **Gap to close in
-      the build:** `qc_passed` has no step back to Pick today; add
-      `qc_passed` to `LENS_SPOILED`'s stages, with a test.
+   1. **Lot on hold** (system hold, kind `lot_on_hold`, after lens and
+      frame in 2.5.5). `lab-readiness` scans jobs at `ready` **and**
+      `printed`, not yet issued. A job is held when an eye to issue has a
+      SKU with no lot available (every lot of it held, or none listed),
+      with keys `hold-lot:<job id>:<packet hash>:<list version>` and
+      `release-lot:<job id>:<packet hash>:<list version>`, and released
+      when a lot is available again. The list version is in the key, so a
+      second hold after a release is a new key, not a replay.
+      1. **No list, no lot holds.** While the lot list is absent or empty
+         (before the first push, or a fault), no job is held for lots and
+         "jobs need ops" shows "Lot list missing". Issue is refused
+         meanwhile (item 4.1), which the banner explains.
+      2. **Column rule**, as 2.3.5.3: a job is in **"Lot on hold"** when
+         it is at `ready` or `printed`, not issued, the list is present
+         and an eye has no lot available, **or** it is held with
+         `hold_kind = lot_on_hold`. So a job a person releases without a
+         fix stays visible, not lost in Pick where every issue is refused.
+      3. The 24-hour clock keeps running (7.4): overdue is the truth.
+   2. **Pull the lens, issue again.** A job at `lens_issued` to
+      `qc_passed` whose latest issue for an eye came from a lot now held is
+      flagged in a new exception column, **"Pull the lens"**, counted in
+      "jobs need ops". The flag clears when that eye is issued again. The
+      step is `LENS_SPOILED` with `eyes` and reason "lot on hold" (back to
+      Pick); at `qc_failed` it is `REMAKE_STARTED` with `eyes`.
+      `LENS_SPOILED` gains `qc_passed` among its stages (today it has no
+      step back to Pick), with a test.
    3. A job at `packed`, `labelled` or `delivered` goes on the recall list
       (item 6).
-6. **Recall screen, admin only** (not in `LAB_MAY_REACH`; a lab account is
-   refused). `GET /admin/lens-recall?lot=<lot number or lot id>`.
-   1. Output, for every job that used the lot (every SKU in it): job id,
-      order id, stage, delivered date, the pieces and their reasons
+   4. **Not in the ops alert feed.** "Lot on hold" and "Pull the lens" do
+      not go to `/ops-feed/lab-alerts`. Operations knows each lot's SKUs,
+      so an order id next to a lot would reveal that order's power. Lot
+      problems are seen in the LMS and on the recall screen.
+6. **Recall screen, ops only** (not in `LAB_MAY_REACH`; a lab account is
+   refused). `GET /admin/lens-recall?lot=<lot number or lot id>`, resolved
+   through `lens_lot` (item 2.2).
+   1. Output, for every job with a usage row of that lot: job id, order
+      id, stage, delivered date, the pieces as **eye, reason and count**
       (order, spoilage replacement, remake), and the order's email and
-      phone from the Medusa order. Exportable as CSV for recall letters.
-   2. It reads `lab_usage` and the order, never the prescription, so it
-      works after the lab copy is blanked at 60 days (`rx-retention.ts`).
-      `lab_usage` rows and their `lot_id` are never blanked or deleted with
-      the prescription; keep them at least 2 years. **Open with Chris:**
+      phone from the Medusa order. **No SKU**: the SKU reveals the power
+      (2.1). Exportable as CSV for recall letters.
+   2. **Every query and every export is recorded** (`lab_recall_access`:
+      who, when, the lot, export or not), because the result joins
+      customers to a medical-device lot.
+   3. It reads `lab_usage`, `lens_lot` and the order, never the
+      prescription, so it works after the lab copy is blanked at 60 days
+      (`rx-retention.ts`, which blanks only `packet_snapshot`). `lab_usage`
+      and `lens_lot` rows are kept at least 2 years. **Open with Chris:**
       the MOPH retention period and what a PDPA erasure request inside it
       does.
 7. **Release feed v2.** Usage rows carry `lots: [{ lot_id, net_qty }]`
    adding up to the row's `net_qty`, still weekly, still with no job,
-   order, day or time. Contract text:
+   order, eye, day or time. Contract text:
    `integration-contracts/production-usage-v2.md` (written in Operations
    PR A).
 8. **Open with Chris:** who may hold and release a lot (assumed Manager
-   or owner, in Operations); the retention period (item 6.2).
+   or owner, in Operations); the retention period (item 6.3).
 
 ---
 
@@ -696,9 +770,12 @@ section 4 is this part. Lenses only; frames are not a medical device here.
 6. Storefront: `klear_paid_at` on order metadata (7.1).
 7. Frame product variants: `edger_trace_slot` in metadata (2.5). No
    migration; it is entered in Medusa admin.
-8. Lots (6.7): `lens_lot_snapshot` replaces `lens_stock_snapshot`;
-   `lab_usage.lot_id` (text, the Operations lot id; required on lens issue
-   rows once 6.7 ships); `hold_kind` gains `lot_on_hold`.
+8. Lots (6.7): `lens_lot_snapshot` replaces `lens_stock_snapshot`; the
+   lot list's `version`; `lens_lot` (durable, never deleted);
+   `lab_usage.lot_id` and `lab_usage.eye` (required on lens issue rows once
+   6.7 ships); `lab_recall_access`; `hold_kind` gains `lot_on_hold`.
+9. `lab_job.reissue_eyes` (text array, nullable; 6.5.2) and
+   `lab_job.frame_product_id` (text, nullable; 2.5.2).
 
 All go through `medusa db:generate` and the module snapshot.
 
@@ -715,7 +792,8 @@ New:
 | `POST /lab-print/:id/failed` | A card failed | print agent secret |
 | `GET /admin/lab-stations/:station` | One station's queue (no packet data) | lab and ops |
 | `POST /admin/lab-jobs/:id/reprint` | Queue a reprint with a reason | lab and ops |
-| `GET /admin/lens-recall?lot=` | Jobs and contacts for a lot, CSV export (6.7.6) | ops only, never lab |
+| `GET /admin/lens-recall?lot=` | Jobs and contacts for a lot, CSV export, every use recorded (6.7.6) | ops only, never lab |
+| `GET /admin/lab-jobs/find?q=` | Open a job by reference; order id for ops only (6.6.2) | lab and ops |
 
 1. The `/admin` routes join the lab gate's list (`LAB_MAY_REACH`) and both
    of its tests.
@@ -758,23 +836,35 @@ New:
 7. End to end on staging with a real printer and scanner: pay a test order
    at night, the card prints with nobody at the lab computer, scan it
    through every station to Pack, scanning both lenses at Pick.
-8. Lens scan (6.5), writer tests: a wrong SKU, a pair with one right and
-   one wrong, and one lens at a first issue are refused, leave the job at
-   `printed` and book no usage; the pair in either order, a pair of the
-   same SKU, and one correct lens after a remake are accepted.
-9. Trace slot (2.5): no slot holds the job with `frame_not_traced` and no
-   card; recording the slot releases it and the card prints; a job both
-   unstocked and untraced is held for the lens first, then the frame;
-   neither self-release touches the other kind or a person's hold.
+8. Lens scan (6.5), writer tests: a wrong SKU, a piece on the wrong eye,
+   a pair with one right and one wrong, one lens at a first issue, and the
+   other eye's lens after a one-eye spoil are refused, leave the job at
+   `printed`, book no usage and do not name the expected SKU; the pair, a
+   pair of the same SKU, and the right eye after a one-eye remake are
+   accepted; `wouldAccept` still works with the new sample detail; a bare
+   SKU string is refused.
+9. Trace slot and system holds (2.5): no slot holds the job and no card
+   prints, even before `lab-readiness` runs; recording the slot on the
+   product releases it and the card prints; a frame whose `klear_sku`
+   differs from its variant SKU still finds its slot; a job unstocked and
+   untraced is held for the lens first, then the frame; a held job whose
+   new prescription is unstocked moves to the lens kind; a system
+   `RELEASE` whose kind does not match the job's is refused under the
+   lock, so a person's hold placed meanwhile survives.
 10. Board (6.6): a job labelled today shows, one labelled yesterday does
     not, one overdue does; the search opens a job that is not shown.
 11. Lots (6.7): a held lot, an unknown lot and a lot of another SKU are
     refused at issue; zero on hand is not; the prefilled lot is the oldest
-    not held; a return goes to the issued lot; every SKU of a lot held
-    holds an unissued job and releasing a lot releases it; a held lot
-    flags an issued, unpacked job; the recall finds every job and contact
-    for a lot after the prescription is blanked, and a lab account is
-    refused; feed v2 rows add up per lot.
+    not held; a return goes to the lot of that eye's latest issue; every
+    lot of a SKU held holds an unissued job at `ready` or `printed`, and
+    releasing a lot releases it; a person's release leaves it in "Lot on
+    hold"; an absent list holds nothing; a lot list with an older version
+    is refused; a held lot flags an issued, unpacked job until that eye is
+    reissued; neither lot column reaches the ops alert feed; the recall
+    finds every job and contact for a lot after the prescription is
+    blanked and after the lot has left the snapshot, shows no SKU, records
+    each query, and refuses a lab account; feed v2 rows add up per lot.
+12. Search (6.6.2): a lab account's order-id search answers "not found".
 
 ---
 
