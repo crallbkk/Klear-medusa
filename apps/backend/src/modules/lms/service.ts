@@ -23,6 +23,7 @@ import { UnimplementedLabProvider } from "./providers/_unimplemented";
 import { isSubmissionInFlight } from "./rx-retention";
 import { projectedState, type ProjectionColumns } from "./projection";
 import { deliverProjection } from "./projection-sender";
+import { lensNotStocked } from "./readiness";
 import {
   ACTIONS,
   STAGE_ACTIONS,
@@ -32,6 +33,7 @@ import {
   decide,
   packetForbids,
   writeOffRefusal,
+  type HoldKind,
   type JobState,
   type ProductionAction,
   type Stage,
@@ -198,6 +200,10 @@ export type LabJobRow = {
   remake_count: number;
   on_hold: boolean;
   hold_reason: string | null;
+  /** Which system hold the job is under; null for a person's or none. */
+  hold_kind: HoldKind | null;
+  /** The frame line's product, for the edger trace slot (spec 2.5.2). */
+  frame_product_id: string | null;
   cut_question_pending: boolean;
   next_issue_reason: string;
   created_at: Date;
@@ -216,6 +222,7 @@ export type LabJobProductionState = Pick<
   | "remake_count"
   | "on_hold"
   | "hold_reason"
+  | "hold_kind"
   | "cut_question_pending"
   | "next_issue_reason"
 >;
@@ -299,11 +306,20 @@ const QUEUE_COLUMNS = [
   "remake_count",
   "on_hold",
   "hold_reason",
+  "hold_kind",
+  "frame_product_id",
   "cut_question_pending",
+  "event_seq",
   "created_at",
 ] as const;
 
 export type LabJobQueueRow = Pick<LabJobRow, (typeof QUEUE_COLUMNS)[number]>;
+
+/** A job `lab-readiness` looks at. No packet. */
+export type ReadinessCandidate = Pick<
+  LabJobRow,
+  "id" | "order_id" | "stage" | "status" | "on_hold" | "hold_kind" | "frame_product_id" | "event_seq"
+>;
 
 /** The most jobs the report lists. */
 const REPORT_JOBS = 200;
@@ -375,7 +391,7 @@ export type ReleasedWindow = {
 };
 
 const JOB_PRODUCTION_COLUMNS = `"id", "order_id", "stage", "stage_since", "stage_version", "event_seq",
-  "remake_count", "on_hold", "hold_reason", "cut_question_pending", "next_issue_reason"`;
+  "remake_count", "on_hold", "hold_reason", "hold_kind", "cut_question_pending", "next_issue_reason"`;
 
 /** The job columns an action may set besides the stage. Fixed here so no
  *  column name is ever built from input. */
@@ -383,6 +399,7 @@ const PATCHABLE = [
   "remake_count",
   "on_hold",
   "hold_reason",
+  "hold_kind",
   "cut_question_pending",
   "next_issue_reason",
 ] as const;
@@ -504,6 +521,7 @@ class LmsModuleService extends MedusaService({
     status: LabJobStatusValue;
     packet_snapshot: Record<string, unknown>;
     last_error?: string | null;
+    frame_product_id?: string | null;
   }): Promise<LabJobRow> {
     try {
       const created = (await this.saveNewJob_({
@@ -511,6 +529,7 @@ class LmsModuleService extends MedusaService({
         status: data.status,
         packet_snapshot: data.packet_snapshot,
         last_error: data.last_error ?? null,
+        frame_product_id: data.frame_product_id ?? null,
         attempts: 0,
       })) as unknown as LabJobRow;
       return created;
@@ -531,13 +550,18 @@ class LmsModuleService extends MedusaService({
     status: LabJobStatusValue;
     packet_snapshot: Record<string, unknown>;
     last_error: string | null;
+    frame_product_id?: string | null;
   } {
+    // Only when the build found the frame line: a build that stopped
+    // earlier says nothing about it, and a rebuild must not wipe it.
+    const frame = result.frame_product_id === undefined ? {} : { frame_product_id: result.frame_product_id };
     if (result.outcome === "ok") {
       return {
         order_id: result.packet.klear_order_id,
         status: "queued",
         packet_snapshot: result.packet as unknown as Record<string, unknown>,
         last_error: null,
+        ...frame,
       };
     }
     return {
@@ -545,6 +569,7 @@ class LmsModuleService extends MedusaService({
       status: result.outcome === "pending_rx" ? "pending_rx" : "failed",
       packet_snapshot: result.snapshot as unknown as Record<string, unknown>,
       last_error: result.reason,
+      ...frame,
     };
   }
 
@@ -623,7 +648,8 @@ class LmsModuleService extends MedusaService({
     if (
       fields.status !== "queued" &&
       current.status === fields.status &&
-      current.last_error === fields.last_error
+      current.last_error === fields.last_error &&
+      (fields.frame_product_id === undefined || fields.frame_product_id === current.frame_product_id)
     ) {
       return current;
     }
@@ -633,6 +659,7 @@ class LmsModuleService extends MedusaService({
         status: fields.status,
         packet_snapshot: fields.packet_snapshot,
         last_error: fields.last_error,
+        ...(fields.frame_product_id === undefined ? {} : { frame_product_id: fields.frame_product_id }),
         // A rebuild may write the prescription back, so the row is no longer
         // "blanked"; the retention sweep will decide on it again. (The write
         // is MERGED into the stored snapshot, not a replacement: a rebuild
@@ -1009,6 +1036,27 @@ class LmsModuleService extends MedusaService({
         `${action} is recorded by the system, not by a person`,
       );
     }
+    // A system hold's kind is the system's to give (spec 2.3.5.2.1): a
+    // person who could send it could fake "lens not stocked", or lift a
+    // system hold the board still counts.
+    const detailRaw = input.detail as Record<string, unknown> | undefined;
+    if (
+      actor.type === "user" &&
+      (action === "HOLD" || action === "RELEASE") &&
+      detailRaw &&
+      typeof detailRaw === "object" &&
+      detailRaw.kind !== undefined
+    ) {
+      throw new ProductionError("invalid_detail", "a hold's kind is set by the system, not by a person");
+    }
+    if (
+      detailRaw &&
+      typeof detailRaw === "object" &&
+      detailRaw.read_seq !== undefined &&
+      !(Number.isInteger(detailRaw.read_seq) && (detailRaw.read_seq as number) >= 0)
+    ) {
+      throw new ProductionError("invalid_detail", "read_seq must be a whole number");
+    }
     const isStageAction = (STAGE_ACTIONS as readonly string[]).includes(action);
     if (isStageAction && actor.type === "user" && input.expected_version === undefined) {
       throw new ProductionError(
@@ -1104,6 +1152,14 @@ class LmsModuleService extends MedusaService({
         return { event: prior, job: productionState(job), replayed: true };
       }
 
+      // The caller acted on what it read (spec 2.5.5.2a.1): if anything
+      // happened to the job since, its decision may be stale. Checked after
+      // the replay lookup, so a replay still returns its first result.
+      const readSeq = (input.detail as Record<string, unknown> | undefined)?.read_seq;
+      if (readSeq !== undefined && readSeq !== job.event_seq) {
+        throw new ProductionError("conflict", "the job changed since it was read; read it again");
+      }
+
       if (
         versioned &&
         input.expected_version !== undefined &&
@@ -1146,6 +1202,7 @@ class LmsModuleService extends MedusaService({
         stage: job.stage,
         remake_count: job.remake_count,
         on_hold: job.on_hold,
+        hold_kind: job.hold_kind ?? null,
         cut_question_pending: job.cut_question_pending,
         next_issue_reason: job.next_issue_reason,
       };
@@ -1911,6 +1968,87 @@ class LmsModuleService extends MedusaService({
     return rows.sort((a, b) => since(a) - since(b) || (a.id < b.id ? -1 : 1));
   }
 
+  /**
+   * Spec 2.4: for each job at `ready` among `ids` whose packet can be
+   * worked from (`packetProblem`), whether an eye needs a lens Klear does
+   * not stock. Only that yes or no leaves this method: never the packet,
+   * never the SKU. Jobs not at `ready`, or with a packet problem, are left
+   * out of the answer.
+   */
+  async lensStockOfReadyJobs(ids: string[]): Promise<Map<string, boolean>> {
+    const out = new Map<string, boolean>();
+    if (ids.length === 0) return out;
+    const rows = (await this.listLabJobs(
+      { id: ids, stage: "ready" },
+      { select: ["id", "status", "rx_redacted_at", "packet_snapshot"], take: ids.length },
+    )) as unknown as Array<Pick<LabJobRow, "id" | "status" | "rx_redacted_at" | "packet_snapshot">>;
+    for (const row of rows) {
+      if (packetProblem(row) !== null) continue;
+      out.set(row.id, lensNotStocked(row.packet_snapshot as unknown as Record<string, unknown>));
+    }
+    return out;
+  }
+
+  /**
+   * The jobs `lab-readiness` looks at (spec 2.3.5.1, 2.5.5.2): at `ready`,
+   * with a packet to work from, and either not on hold or under a system
+   * hold. A person's hold is never looked at. No packet.
+   */
+  async listReadinessCandidates(): Promise<ReadinessCandidate[]> {
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    return await (this as any).baseRepository_.transaction(async (em: Sql) =>
+      em.execute(
+        `select "id", "order_id", "stage", "status", "on_hold", "hold_kind", "frame_product_id", "event_seq"
+           from "lab_job"
+          where "deleted_at" is null and "stage" = 'ready'
+            and "status" in ('queued', 'submitting', 'submitted') and "rx_redacted_at" is null
+            and ("on_hold" = false or "hold_kind" is not null)
+          order by "id" asc`,
+      ),
+    );
+  }
+
+  /**
+   * Spec 2.5.5.2b: of these jobs, those whose latest HOLD or RELEASE is a
+   * person's RELEASE with no RX_CHANGED recorded since. Ops released them
+   * knowingly; the system does not hold them again.
+   */
+  async jobsReleasedByAPerson(ids: string[]): Promise<Set<string>> {
+    if (ids.length === 0) return new Set();
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const rows: Array<{ lab_job_id: string }> = await (this as any).baseRepository_.transaction(async (em: Sql) =>
+      em.execute(
+        `select l."lab_job_id" from (
+           select distinct on ("lab_job_id") "lab_job_id", "action", "actor_type", "seq"
+             from "production_event"
+            where "lab_job_id" in (${ids.map(() => "?").join(", ")}) and "action" in ('HOLD', 'RELEASE')
+            order by "lab_job_id", "seq" desc
+         ) l
+         where l."action" = 'RELEASE' and l."actor_type" = 'user'
+           and not exists (
+             select 1 from "production_event" e
+              where e."lab_job_id" = l."lab_job_id" and e."action" = 'RX_CHANGED' and e."seq" > l."seq")`,
+        ids,
+      ),
+    );
+    return new Set(rows.map((r) => r.lab_job_id));
+  }
+
+  /** Spec 2.5.2: record the frame line's product on a job that has none
+   *  yet (a job from before the column). Never overwrites one. */
+  async fillFrameProductId(jobId: string, productId: string): Promise<boolean> {
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const rows = await (this as any).baseRepository_.transaction(async (em: Sql) =>
+      em.execute(
+        `update "lab_job" set "frame_product_id" = ?
+          where "id" = ? and "frame_product_id" is null and "deleted_at" is null
+          returning "id"`,
+        [productId, jobId],
+      ),
+    );
+    return rows.length === 1;
+  }
+
   /** Every outside lab a job was ever sent to, one spelling each, for the
    *  screen to offer instead of typing the name again. */
   async listLabVendors(): Promise<string[]> {
@@ -2188,6 +2326,7 @@ function productionState(row: Record<string, unknown>): LabJobProductionState {
     remake_count: row.remake_count as number,
     on_hold: row.on_hold as boolean,
     hold_reason: (row.hold_reason ?? null) as string | null,
+    hold_kind: (row.hold_kind ?? null) as HoldKind | null,
     cut_question_pending: row.cut_question_pending as boolean,
     next_issue_reason: row.next_issue_reason as string,
   };

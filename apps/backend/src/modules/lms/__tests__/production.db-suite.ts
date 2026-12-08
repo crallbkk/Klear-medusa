@@ -577,6 +577,113 @@ export function productionSuite(service: LmsModuleService): void {
         expect(released.job).toMatchObject({ on_hold: false, hold_reason: null, stage_version: 1 });
       });
 
+      describe("system holds (spec 2.3.5.2, 2.5.5)", () => {
+        const system = (jobId: string, action: ProductionAction, detail: Record<string, unknown>) =>
+          service.applyProductionAction({ job_id: jobId, action, idempotency_key: `sys:${key()}`, actor: SYSTEM, detail });
+        const seqOf = async (jobId: string) =>
+          (await sql<{ event_seq: number }>(`select event_seq from lab_job where id = $1`, [jobId]))[0].event_seq;
+
+        it("stores the kind; RELEASE and CANCELLED both clear it", async () => {
+          const a = await readyJob("order_hk_a");
+          const held = await system(a, "HOLD", { reason: "lens not stocked", kind: "lens_not_stocked", read_seq: await seqOf(a) });
+          expect(held.job).toMatchObject({ on_hold: true, hold_kind: "lens_not_stocked" });
+          const released = await system(a, "RELEASE", { kind: "lens_not_stocked" });
+          expect(released.job).toMatchObject({ on_hold: false, hold_kind: null });
+
+          const b = await readyJob("order_hk_b");
+          await system(b, "HOLD", { reason: "frame not traced", kind: "frame_not_traced" });
+          await system(b, "CANCELLED", {});
+          const [row] = await sql<{ on_hold: boolean; hold_kind: string | null }>(
+            `select on_hold, hold_kind from lab_job where id = $1`,
+            [b],
+          );
+          expect(row).toEqual({ on_hold: false, hold_kind: null });
+        });
+
+        it("refuses a person's HOLD or RELEASE that sends a kind", async () => {
+          const jobId = await readyJob("order_hk_c");
+          expect(await code(act(jobId, "HOLD", { reason: "x", kind: "lens_not_stocked" }))).toBe("invalid_detail");
+          await system(jobId, "HOLD", { reason: "lens not stocked", kind: "lens_not_stocked" });
+          expect(await code(act(jobId, "RELEASE", { kind: "lens_not_stocked" }))).toBe("invalid_detail");
+          // A person's plain release lifts it.
+          expect((await act(jobId, "RELEASE")).job).toMatchObject({ on_hold: false, hold_kind: null });
+        });
+
+        it("answers conflict when the job changed since the read, and a replay still returns", async () => {
+          const jobId = await readyJob("order_hk_d");
+          const seq = await seqOf(jobId);
+          const k = `hold-unstocked:${jobId}:${seq}`;
+          const first = await service.applyProductionAction({
+            job_id: jobId, action: "HOLD", idempotency_key: k, actor: SYSTEM,
+            detail: { reason: "lens not stocked", kind: "lens_not_stocked", read_seq: seq },
+          });
+          // The same key again is a replay, though event_seq has moved.
+          const again = await service.applyProductionAction({
+            job_id: jobId, action: "HOLD", idempotency_key: k, actor: SYSTEM,
+            detail: { reason: "lens not stocked", kind: "lens_not_stocked", read_seq: seq },
+          });
+          expect(again.replayed).toBe(true);
+          expect(again.event.id).toBe(first.event.id);
+          // A release built on the old read is refused.
+          expect(await code(system(jobId, "RELEASE", { kind: "lens_not_stocked", read_seq: seq }))).toBe("conflict");
+        });
+
+        it("lists only jobs at ready that are unheld or under a system hold", async () => {
+          const free = await readyJob("order_rc_free");
+          const sysHeld = await readyJob("order_rc_sys");
+          await system(sysHeld, "HOLD", { reason: "frame not traced", kind: "frame_not_traced" });
+          const personHeld = await readyJob("order_rc_person");
+          await act(personHeld, "HOLD", { reason: "customer called" });
+          const printed = await readyJob("order_rc_printed");
+          await act(printed, "PRINTED");
+          const ids = (await service.listReadinessCandidates()).map((j) => j.id);
+          expect(ids).toEqual(expect.arrayContaining([free, sysHeld]));
+          expect(ids).not.toContain(personHeld);
+          expect(ids).not.toContain(printed);
+        });
+
+        it("knows a job a person released, until its prescription changes", async () => {
+          const jobId = await readyJob("order_rp_a");
+          await system(jobId, "HOLD", { reason: "lens not stocked", kind: "lens_not_stocked" });
+          await act(jobId, "RELEASE");
+          const other = await readyJob("order_rp_b");
+          await system(other, "HOLD", { reason: "lens not stocked", kind: "lens_not_stocked" });
+          await system(other, "RELEASE", { kind: "lens_not_stocked" });
+          expect([...(await service.jobsReleasedByAPerson([jobId, other]))]).toEqual([jobId]);
+          await system(jobId, "RX_CHANGED", {});
+          expect((await service.jobsReleasedByAPerson([jobId])).size).toBe(0);
+          expect((await service.jobsReleasedByAPerson([])).size).toBe(0);
+        });
+
+        it("fills a missing frame product once and never overwrites it", async () => {
+          const jobId = await readyJob("order_fp_a");
+          expect(await service.fillFrameProductId(jobId, "prod_a")).toBe(true);
+          expect(await service.fillFrameProductId(jobId, "prod_b")).toBe(false);
+          const [row] = await sql<{ frame_product_id: string }>(`select frame_product_id from lab_job where id = $1`, [jobId]);
+          expect(row.frame_product_id).toBe("prod_a");
+        });
+
+        it("answers lens stock yes or no for jobs at ready with a usable packet only", async () => {
+          const jobId = await readyJob("order_ls_a");
+          // The suite's packet has no prescription: nothing to cut, so stocked.
+          expect(await service.lensStockOfReadyJobs([jobId])).toEqual(new Map([[jobId, false]]));
+          await sql(`update lab_job set rx_redacted_at = now() where id = $1`, [jobId]);
+          expect((await service.lensStockOfReadyJobs([jobId])).size).toBe(0);
+        });
+
+        it("never lets a system release lift a person's hold placed a moment before", async () => {
+          const jobId = await readyJob("order_hk_e");
+          await act(jobId, "HOLD", { reason: "customer called" });
+          expect(await code(system(jobId, "HOLD", { reason: "lens not stocked", kind: "lens_not_stocked" }))).toBe("not_allowed");
+          expect(await code(system(jobId, "RELEASE", { kind: "lens_not_stocked" }))).toBe("not_allowed");
+          const [row] = await sql<{ on_hold: boolean; hold_reason: string }>(
+            `select on_hold, hold_reason from lab_job where id = $1`,
+            [jobId],
+          );
+          expect(row).toEqual({ on_hold: true, hold_reason: "customer called" });
+        });
+      });
+
       it("refuses a warranty remake until the prescription is back in the packet", async () => {
         const jobId = await readyJob();
         await act(jobId, "PRINTED");

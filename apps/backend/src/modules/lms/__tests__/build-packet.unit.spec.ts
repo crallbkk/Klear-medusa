@@ -144,6 +144,20 @@ describe("buildLabJobPacket — happy path", () => {
     expect(decryptForLabHandoff).toHaveBeenCalledWith("rx_1");
   });
 
+  it("reports the frame line's product for the trace slot (spec 2.5.2)", async () => {
+    const withProduct = { ...frameLine(), product_id: "prod_rd_001" };
+    const { container } = makeContainer({ order: order({ items: [withProduct] }), decryptedRx: RX });
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const result = await buildLabJobPacket({ container: container as any, orderId: "order_abc" });
+    expect(result).toMatchObject({ outcome: "ok", frame_product_id: "prod_rd_001" });
+
+    // A line with no product (a deleted product) reports null, not absent.
+    const { container: c2 } = makeContainer({ order: order(), decryptedRx: RX });
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const r2 = await buildLabJobPacket({ container: c2 as any, orderId: "order_abc" });
+    expect(r2).toMatchObject({ outcome: "ok", frame_product_id: null });
+  });
+
   it("prefers the line-item prescription id, ignoring order-level", async () => {
     const { decryptForLabHandoff, container } = makeContainer({
       order: order({ metadata: { klear_prescription_id: "rx_ORDER" } }),
@@ -390,6 +404,8 @@ describe("buildLabJobPacket — failed", () => {
     expect(result.outcome).toBe("failed");
     if (result.outcome !== "failed") return;
     expect(result.reason).toMatch(/multi-pair/i);
+    // It stopped before choosing a frame line, so it says nothing about one.
+    expect(result).not.toHaveProperty("frame_product_id");
   });
 
   it("fails (not silently under-produces) a quantity-2 frame line", async () => {

@@ -137,7 +137,9 @@ at build (2026-12-08); to settle before either type goes on sale.
    per index, kept in code from the opening lens order. **The order is not
    placed yet** (Chris, 2026-12-08), so the build ships a provisional list
    and replaces it when the order is made (rewritten for 1.56 /
-   1.67, on a 0.25 cylinder grid, from the new supplier). The readers
+   1.67, on a 0.25 cylinder grid, from the new supplier). The provisional
+   list (`STOCKED_RANGES` in `readiness.ts`, 2026-12-09, build): 1.56 and
+   1.67, sphere −8.00 to +6.00, cylinder 0 to −2.00. The readers
    plus powers (2.2.4) are added to it when readers go on sale. It is not taken
    from the stock snapshot (`lens_lot_snapshot` once 6.7 ships), which is
    replaced whole on each sync; an empty or late snapshot must not stop

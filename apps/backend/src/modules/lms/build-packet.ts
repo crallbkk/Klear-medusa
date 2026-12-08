@@ -132,8 +132,55 @@ function buildCustomer(
   };
 }
 
+type FrameLineItem = {
+  product_id?: string | null;
+  quantity?: number | null;
+  metadata?: KlearLineMetadata | null;
+};
+
+/**
+ * The order's one frame line, or why there is none to work from: exactly
+ * one line with `metadata.klear_kind = "frame"`, quantity 1. Shared with
+ * `lab-readiness`, which fills `frame_product_id` on older jobs by the
+ * same choice (spec 2.5.2).
+ */
+export function frameLineOf<T extends FrameLineItem>(
+  items: T[],
+): { ok: true; line: T } | { ok: false; reason: string } {
+  const frameLines = items.filter((it) => (it.metadata ?? {}).klear_kind === "frame");
+  if (frameLines.length === 0) {
+    return {
+      ok: false,
+      reason:
+        "no frame line found (no line has metadata.klear_kind === 'frame') — " +
+        "order predates the checkout metadata contract or was placed by a non-Klear client",
+    };
+  }
+  // Do NOT silently process only the first pair (the original bug).
+  if (frameLines.length > 1) return { ok: false, reason: "multi-pair orders not supported at MVP" };
+  const line = frameLines[0];
+  // A quantity > 1 frame line is a multi-pair order in disguise: the customer
+  // paid for N pairs but a single packet would produce ONE. Same MVP wall as
+  // multiple frame lines — fail durably, never silently under-produce.
+  const quantity = line.quantity ?? 1;
+  if (quantity !== 1) {
+    return { ok: false, reason: `multi-pair orders not supported at MVP — quantity ${quantity} on frame line` };
+  }
+  return { ok: true, line };
+}
+
 export async function buildLabJobPacket(
   opts: BuildPacketOptions,
+): Promise<BuildPacketResult> {
+  const seen: { frame_product_id?: string | null } = {};
+  const result = await buildPacket_(opts, seen);
+  if (result.outcome === "skip" || seen.frame_product_id === undefined) return result;
+  return { ...result, frame_product_id: seen.frame_product_id };
+}
+
+async function buildPacket_(
+  opts: BuildPacketOptions,
+  seen: { frame_product_id?: string | null },
 ): Promise<BuildPacketResult> {
   const { container, orderId } = opts;
   const jobRef = `klear-${orderId}`;
@@ -177,42 +224,16 @@ export async function buildLabJobPacket(
   // Select the FRAME lines. The frame line is authoritative — it carries
   // klear_lens_config + klear_prescription_id (the paired lens line exists
   // only so the lens upcharge reaches the order total).
-  const frameLines = order.items.filter(
-    (it: { metadata?: KlearLineMetadata | null }) =>
-      (it.metadata ?? {}).klear_kind === "frame",
-  );
-
-  if (frameLines.length === 0) {
+  const found = frameLineOf(order.items as Array<FrameLineItem & { variant_sku?: string | null }>);
+  if (!found.ok) {
     return {
       outcome: "failed",
-      reason:
-        "no frame line found (no line has metadata.klear_kind === 'frame') — " +
-        "order predates the checkout metadata contract or was placed by a non-Klear client",
+      reason: found.reason,
       snapshot: { job_ref: jobRef, klear_order_id: orderId },
     };
   }
-  if (frameLines.length > 1) {
-    // Do NOT silently process only the first pair (the original bug).
-    return {
-      outcome: "failed",
-      reason: "multi-pair orders not supported at MVP",
-      snapshot: { job_ref: jobRef, klear_order_id: orderId },
-    };
-  }
-
-  const frameLine = frameLines[0];
-
-  // A quantity > 1 frame line is a multi-pair order in disguise: the customer
-  // paid for N pairs but a single packet would produce ONE. Same MVP wall as
-  // multiple frame lines — fail durably, never silently under-produce.
-  const frameQuantity = frameLine.quantity ?? 1;
-  if (frameQuantity !== 1) {
-    return {
-      outcome: "failed",
-      reason: `multi-pair orders not supported at MVP — quantity ${frameQuantity} on frame line`,
-      snapshot: { job_ref: jobRef, klear_order_id: orderId },
-    };
-  }
+  const frameLine = found.line;
+  seen.frame_product_id = typeof frameLine.product_id === "string" && frameLine.product_id ? frameLine.product_id : null;
 
   const lineMeta = (frameLine.metadata ?? {}) as KlearLineMetadata;
   const orderMeta = (order.metadata ?? {}) as KlearOrderMetadata;

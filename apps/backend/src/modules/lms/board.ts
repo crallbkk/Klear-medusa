@@ -44,30 +44,65 @@ export const OVERDUE_WAITING_HOURS: Record<string, number> = {
   question: BENCH_HOURS,
   packet_failed: BENCH_HOURS,
   waiting_rx: 3 * 24,
+  lens_not_stocked: BENCH_HOURS,
+  frame_not_traced: BENCH_HOURS,
 };
 
-type BoardRow = {
+/**
+ * Columns that need ops, not the bench (spec 6.2.3): counted as "jobs need
+ * ops" on every lab screen and kept out of station queues.
+ */
+export const NEEDS_OPS_COLUMNS: ReadonlySet<string> = new Set([
+  "question",
+  "packet_failed",
+  "waiting_rx",
+  "lens_not_stocked",
+  "frame_not_traced",
+  "on_hold",
+]);
+
+export type BoardRow = {
   stage: Stage | string | null;
   status?: string | null;
+  rx_redacted_at?: Date | string | null;
   on_hold: boolean;
+  /** Which system hold the job is under; null for a person's or none. */
+  hold_kind?: string | null;
   cut_question_pending: boolean;
   stage_since?: Date | string | null;
   created_at?: Date | string | null;
+  /** From the readiness check (`readiness.ts`), passed in by the caller
+   *  for a job at `ready`; absent when not checked. */
+  lens_not_stocked?: boolean;
+  frame_traced?: boolean;
 };
 
 /**
  * The one column a job is shown in. What needs a person comes first: an
  * open cut-or-uncut question, then a packet that failed or is waiting for a
  * prescription before the lab has started (it cannot work from it), then a
- * hold, then the stage. Once the lab has started, the job stays in its
- * stage whatever happens to the packet's hand-off: the glasses are where
- * they are.
+ * lens Klear does not stock or a frame not in the edger (spec 2.3.5.3,
+ * 2.5.4), then a hold, then the stage. Once the lab has started, the job
+ * stays in its stage whatever happens to the packet's hand-off: the
+ * glasses are where they are.
+ *
+ * The two readiness columns hold a job at `ready` whose check fails, AND a
+ * job under that system hold: a job ops released without fixing anything
+ * stays in the column, never in plain `ready` where nobody would see it.
+ * Neither is read while the packet has a problem (`packetProblem`): a
+ * stale packet in the changed-prescription window is never judged.
  */
 export function boardColumn(job: BoardRow): string {
   if (job.cut_question_pending) return "question";
   const notStarted = job.stage === null || job.stage === "ready";
   if (notStarted && job.status === "failed") return "packet_failed";
   if (notStarted && job.status === "pending_rx") return "waiting_rx";
+  const packetUsable = typeof job.status === "string" && packetProblem({ status: job.status, rx_redacted_at: job.rx_redacted_at }) === null;
+  if (packetUsable) {
+    const atReady = job.stage === "ready";
+    if (job.hold_kind === "lens_not_stocked" || (atReady && job.lens_not_stocked === true)) return "lens_not_stocked";
+    if (job.hold_kind === "frame_not_traced" || (atReady && job.frame_traced === false)) return "frame_not_traced";
+  }
   if (job.on_hold) return "on_hold";
   return job.stage ?? "none";
 }

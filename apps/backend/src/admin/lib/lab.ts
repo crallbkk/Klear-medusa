@@ -106,6 +106,8 @@ const STAGE_LABEL: Record<string, string> = {
   question: "Cut or uncut?",
   packet_failed: "Packet failed",
   waiting_rx: "Waiting for prescription",
+  lens_not_stocked: "Lens not stocked",
+  frame_not_traced: "Frame not traced",
   on_hold: "On hold",
   none: "Not in production",
 };
@@ -116,6 +118,8 @@ export const BOARD_COLUMNS = [
   "question",
   "packet_failed",
   "waiting_rx",
+  "lens_not_stocked",
+  "frame_not_traced",
   "on_hold",
   "ready",
   "printed",

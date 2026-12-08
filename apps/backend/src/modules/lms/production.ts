@@ -123,11 +123,34 @@ export class ProductionError extends Error {
   }
 }
 
+/**
+ * The kinds of hold only the system places (spec PHASE-1-SPEC.md 2.3.5,
+ * 2.5), in precedence order: a job is held for the first that applies.
+ * A person's hold has no kind.
+ */
+export const HOLD_KINDS = ["lens_not_stocked", "frame_not_traced"] as const;
+export type HoldKind = (typeof HOLD_KINDS)[number];
+
+/** `detail.kind` of a HOLD or RELEASE: undefined when absent, otherwise
+ *  one of `HOLD_KINDS`. Who may send it is the writer's check (only the
+ *  system); `decide` does not see the actor. */
+export function holdKindOf(detail: Record<string, unknown>): HoldKind | undefined {
+  const k = detail.kind;
+  if (k === undefined) return undefined;
+  if (typeof k !== "string" || !(HOLD_KINDS as readonly string[]).includes(k)) {
+    throw new ProductionError("invalid_detail", `"kind" must be one of ${HOLD_KINDS.join(", ")}`);
+  }
+  return k as HoldKind;
+}
+
 /** The part of a job the rules read. */
 export type JobState = {
   stage: Stage | null;
   remake_count: number;
   on_hold: boolean;
+  /** Which system hold the job is under; null (or absent) for a person's
+   *  hold or none. */
+  hold_kind?: HoldKind | null;
   cut_question_pending: boolean;
   /** The reason the next lens issue will be booked under. */
   next_issue_reason: UsageReason;
@@ -142,7 +165,7 @@ export type Effect = {
     Pick<
       JobState,
       "remake_count" | "on_hold" | "cut_question_pending" | "next_issue_reason"
-    > & { hold_reason: string | null }
+    > & { hold_reason: string | null; hold_kind: HoldKind | null }
   >;
   usage: UsageLine[];
   /** An outside lab's quote, opened by SENT_TO_LAB. */
@@ -461,7 +484,7 @@ export function decide(
 
     case "CANCELLED": {
       if (job.stage !== null && !BEFORE_LABEL.has(job.stage)) refuse(action, job);
-      const patch: Effect["patch"] = { on_hold: false, hold_reason: null };
+      const patch: Effect["patch"] = { on_hold: false, hold_reason: null, hold_kind: null };
       if (job.stage === "lens_issued") patch.cut_question_pending = true;
       return { ...none, to_stage: "cancelled", patch, cancel_status: true };
     }
@@ -513,14 +536,44 @@ export function decide(
       if (job.stage === null || job.stage === "cancelled" || job.stage === "delivered") {
         refuse(action, job);
       }
-      if (job.on_hold) throw new ProductionError("not_allowed", "the job is already on hold");
+      const kind = holdKindOf(detail);
       const reason = text(detail, "reason");
-      return { ...none, patch: { on_hold: true, hold_reason: reason }, detail: { reason } };
+      if (job.on_hold) {
+        // A system hold whose cause changed swaps its kind in one write, so
+        // the job is never at `ready` unheld in between (spec 2.5.5.2). Only
+        // a system hold is swapped: a person's hold (no kind) is never
+        // turned into a system hold.
+        const current = job.hold_kind ?? null;
+        if (kind !== undefined && current !== null && kind !== current) {
+          return {
+            ...none,
+            patch: { hold_reason: reason, hold_kind: kind },
+            detail: { reason, kind, swapped_from: current },
+          };
+        }
+        throw new ProductionError("not_allowed", "the job is already on hold");
+      }
+      return {
+        ...none,
+        patch: { on_hold: true, hold_reason: reason, hold_kind: kind ?? null },
+        detail: kind === undefined ? { reason } : { reason, kind },
+      };
     }
 
-    case "RELEASE":
+    case "RELEASE": {
       if (!job.on_hold) throw new ProductionError("not_allowed", "the job is not on hold");
-      return { ...none, patch: { on_hold: false, hold_reason: null } };
+      // A system release names the hold it is lifting, and lifts only that
+      // one: a person's hold placed meanwhile stays (spec 2.5.5.3).
+      const kind = holdKindOf(detail);
+      if (kind !== undefined && kind !== (job.hold_kind ?? null)) {
+        throw new ProductionError("not_allowed", "the job is not under that hold");
+      }
+      return {
+        ...none,
+        patch: { on_hold: false, hold_reason: null, hold_kind: null },
+        detail: kind === undefined ? {} : { kind },
+      };
+    }
 
     case "PACKET_VIEWED":
     case "PACKET_PRINTED":
