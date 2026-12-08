@@ -114,7 +114,7 @@ the same reason, and the screens show the fault, not a power.
 A second pure helper, `pdForEye(lensType, pd)`, returns the **PD to edge
 at**: the packet's monocular PD, or for `readers` the near PD, that PD
 less `READERS_NEAR_PD_OFFSET_MM` per eye (a constant in this module,
-1.5 mm, so 3 mm for the pair; **for Chris to confirm before build**,
+1.5 mm, so 3 mm for the pair; **confirmed by Chris, 2026-12-08**,
 within the "about 3 to 4 mm for the pair" he accepted). It applies to
 every readers order, whatever its ADD. Every LMS prescription table (the
 card, the Edge screen, Pick, QC and the ops job page) shows this value,
@@ -1404,7 +1404,7 @@ New:
     (2.5.1, 6.3.2.2, 6.3.6, 6.3.6.6). (2026-12-08)
 16. **Readers:** picked as a single-vision lens of sph + ADD, edged on
     the near PD (2.2.4, 6.3.2.2.3, 6.3.6.1). (2026-12-08) The near-PD
-    amount, 1.5 mm per eye, is for Chris to confirm before build (2.2).
+    amount, 1.5 mm per eye, was confirmed by Chris the same day (2.2).
 17. **QC tolerances:** ISO 8980-1 at Pick, ISO 21987 at QC, values
     copied from the standards before build (6.3.6.4). (2026-12-08)
 18. **One-eye warranty remake:** the glasses always come back; Klear
