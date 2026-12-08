@@ -68,7 +68,10 @@ type Packet = {
   lens_index: number | null;
   coating_addons: string[];
   prescription: Record<string, number | null> | null;
-  customer: {
+  // Worked out by the packet route (spec 6.3.1.1): the lens each eye needs.
+  lens?: Record<Eye, LensOfEye>;
+  // Ops accounts only: a lab account is not given the customer (spec 6.3.1.2).
+  customer?: {
     name: string;
     phone: string;
     delivery_address: {
@@ -80,6 +83,14 @@ type Packet = {
       country_code: string;
     };
   };
+};
+type LensOfEye = {
+  sku: string | null;
+  sku_problem: string | null;
+  as_cut: { sph: number; cyl: number; axis: number | null } | null;
+  power_problem: string | null;
+  pd_problem?: string | null;
+  edge_pd: number | null;
 };
 
 // The browser's own print (Ctrl+P) leaves the packet out: paper must not
@@ -104,14 +115,31 @@ const signed = (v: number | null | undefined, digits = 2): string => {
 /** The packet as the lab reads it at the bench and on paper. */
 const PacketSheet = ({ packet }: { packet: Packet }) => {
   const rx = packet.prescription;
-  const row = (eye: Eye) => ({
-    sph: signed(rx?.[`sph_${eye}`]),
-    cyl: signed(rx?.[`cyl_${eye}`]),
-    axis: rx?.[`axis_${eye}`] ?? "",
-    add: signed(rx?.[`add_${eye}`]),
-    pd: rx?.[`pd_${eye}`] ?? "",
-  });
-  const a = packet.customer.delivery_address;
+  const readers = packet.lens_type === "readers";
+  // The power the lens is cut to (minus cylinder; readers with the ADD in
+  // the sphere) and the PD it is edged at (spec 2.2). Without the computed
+  // fields, the prescription as written. With them but no as-cut power (a
+  // fault), the power columns stay blank: the prescription as written is
+  // not the lens to cut, and the caption says "as cut".
+  const row = (eye: Eye) => {
+    const l = packet.lens?.[eye];
+    const p = l?.as_cut;
+    if (l && !p) {
+      return { sph: "", cyl: "", axis: "", add: "", pd: l.edge_pd ?? l.pd_problem ?? "", sku: "", problem: l.power_problem ?? l.sku_problem ?? "no as-cut power" };
+    }
+    return {
+      sph: p ? signed(p.sph) : signed(rx?.[`sph_${eye}`]),
+      cyl: p ? (p.cyl === 0 ? "" : signed(p.cyl)) : signed(rx?.[`cyl_${eye}`]),
+      axis: p ? (p.axis ?? "") : (rx?.[`axis_${eye}`] ?? ""),
+      // Readers with no ADD are cut at the distance power: say so.
+      add: readers && p ? (rx?.[`add_${eye}`] ? "(included)" : "none") : signed(rx?.[`add_${eye}`]),
+      pd: l ? (l.edge_pd ?? l.pd_problem ?? "") : (rx?.[`pd_${eye}`] ?? ""),
+      sku: l ? (l.sku ?? l.sku_problem ?? "") : "",
+      problem: l?.power_problem ?? null,
+    };
+  };
+  const asCut = packet.lens !== undefined;
+  const a = packet.customer?.delivery_address;
   return (
     <div className="lab-packet flex flex-col gap-4 px-6 py-4">
       <div className="grid grid-cols-2 gap-x-6 gap-y-2">
@@ -135,6 +163,11 @@ const PacketSheet = ({ packet }: { packet: Packet }) => {
         ))}
       </div>
 
+      {rx && asCut ? (
+        <Text size="small" leading="compact" className="text-ui-fg-subtle">
+          Minus cylinder, as cut.{readers ? " Readers: SPH includes ADD; edged on the near PD." : ""}
+        </Text>
+      ) : null}
       {rx ? (
         <Table>
           <Table.Header>
@@ -144,7 +177,8 @@ const PacketSheet = ({ packet }: { packet: Packet }) => {
               <Table.HeaderCell className="text-right">CYL</Table.HeaderCell>
               <Table.HeaderCell className="text-right">AXIS</Table.HeaderCell>
               <Table.HeaderCell className="text-right">ADD</Table.HeaderCell>
-              <Table.HeaderCell className="text-right">PD</Table.HeaderCell>
+              <Table.HeaderCell className="text-right">{readers && asCut ? "Near PD" : "PD"}</Table.HeaderCell>
+              {asCut ? <Table.HeaderCell>Lens SKU</Table.HeaderCell> : null}
             </Table.Row>
           </Table.Header>
           <Table.Body>
@@ -158,6 +192,7 @@ const PacketSheet = ({ packet }: { packet: Packet }) => {
                   <Table.Cell className="text-right">{r.axis}</Table.Cell>
                   <Table.Cell className="text-right">{r.add}</Table.Cell>
                   <Table.Cell className="text-right">{r.pd}</Table.Cell>
+                  {asCut ? <Table.Cell className="font-mono">{r.problem ?? r.sku}</Table.Cell> : null}
                 </Table.Row>
               );
             })}
@@ -169,17 +204,21 @@ const PacketSheet = ({ packet }: { packet: Packet }) => {
         </Text>
       )}
 
-      <div className="flex flex-col">
-        <Text size="small" leading="compact" className="text-ui-fg-subtle">
-          Deliver to
-        </Text>
-        <Text size="small" leading="compact" weight="plus">
-          {packet.customer.name} · {packet.customer.phone}
-        </Text>
-        <Text size="small" leading="compact">
-          {[a.line1, a.line2, a.city, a.province, a.postal_code].filter(Boolean).join(", ")}
-        </Text>
-      </div>
+      {packet.customer ? (
+        <div className="flex flex-col">
+          <Text size="small" leading="compact" className="text-ui-fg-subtle">
+            Deliver to
+          </Text>
+          <Text size="small" leading="compact" weight="plus">
+            {packet.customer.name} · {packet.customer.phone}
+          </Text>
+          {a ? (
+            <Text size="small" leading="compact">
+              {[a.line1, a.line2, a.city, a.province, a.postal_code].filter(Boolean).join(", ")}
+            </Text>
+          ) : null}
+        </div>
+      ) : null}
     </div>
   );
 };

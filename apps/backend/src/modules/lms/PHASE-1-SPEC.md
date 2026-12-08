@@ -1,7 +1,7 @@
 # LMS phase 1 — job card, scan, station queues, 24-hour clock
 
-Status: **draft for Chris's review**, 2026-12-05. Nothing here is built.
-Revision 8 (2026-12-07): the lens scan at Pick moves into phase 1 (6.5); the frame's edger trace slot (2.5); "Shipped today" on the board (6.6); lens lots, from the Operations handoff (6.7); a failed QC job is decided at QC, and lens spoiled is not offered there (6.1); the writer refuses the forward steps (including `SENT_TO_LAB`) for a lens from a held lot, which is pulled by its own step, `LOT_PULLED` (6.7.5.2); system holds swap kind in one write, key on the job's event count and check it under the lock (2.5.5). Revision 7 had six independent review rounds against the code; revision 8 had ten more. The lot push contract (6.7.2) is a draft to settle with Operations PR A. Added 2026-12-08: the lensmeter panel at Pick, Edge and QC (6.3.6), and Chris's answers of that day (section 11, items 12 to 18).
+Status: **approved for build** (Chris, 2026-12-08). Built in four PRs: PR 1 the lens SKU, power, PD and tolerances (2.1, 2.2, 6.3.1.1 without the trace slot, 6.3.1.2, 6.3.6.4); PR 2 the readiness holds, the card and printing; PR 3 the stations and scanning; PR 4 the clock and the board. Lens lots (6.7) wait for Operations PR A.
+Revision 8 (2026-12-07): the lens scan at Pick moves into phase 1 (6.5); the frame's edger trace slot (2.5); "Shipped today" on the board (6.6); lens lots, from the Operations handoff (6.7); a failed QC job is decided at QC, and lens spoiled is not offered there (6.1); the writer refuses the forward steps (including `SENT_TO_LAB`) for a lens from a held lot, which is pulled by its own step, `LOT_PULLED` (6.7.5.2); system holds swap kind in one write, key on the job's event count and check it under the lock (2.5.5). Revision 7 had six independent review rounds against the code; revision 8 had ten more. The lot push contract (6.7.2) is a draft to settle with Operations PR A. Added 2026-12-08: the lensmeter panel at Pick, Edge and QC (6.3.6), and Chris's answers of that day (section 11, items 12 to 19).
 
 Decisions this rests on are in the storefront repo's `DECISIONS.md`,
 "LMS scope for the next phase" (2026-12-05). In short:
@@ -62,7 +62,9 @@ which has no cylinder). Agreed (Chris, 2026-12-05; reconfirmed
 
 1. `<index>`: the index without the dot: `156`, `167`.
 2. `<sph>`: `P` (plus) or `M` (minus), then hundredths of a dioptre, three
-   digits: `+2.25` → `P225`, `-0.50` → `M050`, `0.00` → `P000`.
+   digits: `+2.25` → `P225`, `-0.50` → `M050`, `0.00` → `P000`. From
+   10.00 D it takes four: `-10.00` → `M1000` (the writer's `SKU` rule
+   allows it; 2026-12-09, build).
 3. `<cyl>`: always minus cylinder, written the same way: `-0.50` → `M050`,
    `0.00` → `M000`.
 4. Example: 1.56, −2.25 / −0.50 → `LENS-SV-156-M225-M050`.
@@ -122,10 +124,19 @@ never the distance PD for readers.
 
 ADD changes the SKU only for readers; PD never does.
 
+Only `single_vision` and `readers` are cut from a stock single-vision lens,
+so only they get a `LENS-SV-` SKU. Progressives and polarised sport have no
+stock SKU format yet (the storefront sells single vision only, DECISIONS
+"Lens SKU format"); `lensSkuForEye` answers with a reason for them, so such
+a job would be held as "Lens not stocked" until a format is agreed. Found
+at build (2026-12-08); to settle before either type goes on sale.
+
 ### 2.3 What Klear stocks
 
 1. **The stocked range is a list in this module**: the SKUs Klear carries,
-   per index, kept in code from the opening lens order (rewritten for 1.56 /
+   per index, kept in code from the opening lens order. **The order is not
+   placed yet** (Chris, 2026-12-08), so the build ships a provisional list
+   and replaces it when the order is made (rewritten for 1.56 /
    1.67, on a 0.25 cylinder grid, from the new supplier). The readers
    plus powers (2.2.4) are added to it when readers go on sale. It is not taken
    from the stock snapshot (`lens_lot_snapshot` once 6.7 ships), which is
@@ -564,11 +575,12 @@ label printer with crisp barcodes.
    packet route and is **recorded** as a view, as today. It checks the
    job's status before showing anything (README: a job at `ready` with
    status `pending_rx` holds an old packet).
-   1. The packet route gains four computed fields, the lens SKU per eye,
-      the as-cut prescription (`lensPowerForEye`, 2.2: minus cylinder,
-      and sph + ADD for readers), the PD to edge at (`pdForEye`, 2.2) and
-      the frame's edger trace slot
-      (2.5), added to the named list a lab
+   1. The packet route gains computed fields: a `lens` object holding,
+      per eye, the lens SKU, the as-cut prescription (`lensPowerForEye`,
+      2.2: minus cylinder, and sph + ADD for readers) and the PD to edge
+      at (`pdForEye`, 2.2), each with the reason when it cannot be
+      worked out; and (PR 2) the frame's edger trace slot (2.5). Both are
+      added to the named list a lab
       account is given (`LAB_SEES_OF_PACKET` in `production-http.ts`).
    2. **The lab screens drop the customer's name, phone and address too**
       (Chris, 2026-12-05). They are removed from the named list a lab
@@ -617,9 +629,9 @@ label printer with crisp barcodes.
          first jobs on the real machines.
 
          **No OC height:** the packet has none (`PrescriptionData` holds
-         SPH, CYL, AXIS, ADD and PD). **Open with Chris:** whether
-         the single-power types are centred on the boxed centre (the
-         edger's default) or a fitting height is collected.
+         SPH, CYL, AXIS, ADD and PD). **Default (Chris, 2026-12-08):**
+         the boxed centre, the edger's default, for every type; whether a
+         fitting height is collected later stays open.
    3. Mount: the frame.
    4. QC: the prescription to compare with the LM-700 reading (the
       as-cut power, 2.2: minus cylinder, sph + ADD for readers), and the
@@ -670,23 +682,37 @@ label printer with crisp barcodes.
       4. H and V (prism) are left empty and not checked in phase 1.
    4. **Tolerance** (agreed, Chris 2026-12-08): the ISO standards rather
       than the US ANSI Z80.1: ISO 8980-1 for the uncut lens at Pick, ISO
-      21987 for the mounted lens at QC. **Before build, copy the exact
-      sphere, cylinder and axis values from the standards' tables;** the
-      numbers below are placeholders.
-      1. S and C: the reading at 0.25 steps must show the expected value.
-         A reading one step off is re-centred and read again with the
-         LM-700 at 0.01 steps (if the standard's tolerance is tighter
-         than ±0.12 D, every reading is re-read at 0.01 steps): it passes
-         within the standard's tolerance of the expected value, otherwise it fails. Placeholder ±0.12 D
-         for both; the standard's cylinder tolerance for low cylinders
-         may be tighter, and power tolerances widen for strong lenses.
-      2. A (QC only): the axis may differ by a tolerance that
-         shrinks as the cylinder grows; the panel states it under the
-         screen, and treats 180 and 1 as neighbours. The prototype shows
-         ANSI Z80.1's bands (±14° at 0.25 cylinder, ±7° to 0.50, ±5° to
-         0.75, ±3° to 1.50, ±2° above); the ISO bands are believed a little
-         looser, to take from ISO 21987 before build.
-      3. An automatic check stays phase 2 (1, "Not in phase 1").
+      21987 for the mounted lens at QC. The values come from published
+      summaries, not the ISO text (Chris, 2026-12-08: "find tolerances
+      online somewhere and let's use those"); code: `powerTolerance` and
+      `axisTolerance` in `lens-sku.ts`.
+      1. **Power** (ISO 8980-1 Table 1, as tabled in the ABDO "Ophthalmic
+         Standards Optical Tolerances" sheet, from Essilor's Product
+         Information Guide 2019; the mounted standard uses the same power
+         values). The band is set by the meridian of highest absolute
+         power:
+
+         | Highest meridian | Each meridian | Cyl ≤ 0.75 | Cyl ≤ 4.00 | Cyl ≤ 6.00 | Cyl > 6.00 |
+         |---|---|---|---|---|---|
+         | ≤ 3.00 | ±0.12 | ±0.09 | ±0.12 | ±0.18 | ±0.25 |
+         | ≤ 6.00 | ±0.12 | ±0.12 | ±0.12 | ±0.18 | ±0.25 |
+         | ≤ 9.00 | ±0.12 | ±0.12 | ±0.18 | ±0.18 | ±0.25 |
+         | ≤ 12.00 | ±0.18 | ±0.12 | ±0.18 | ±0.25 | ±0.25 |
+         | ≤ 20.00 | ±0.25 | ±0.18 | ±0.25 | ±0.25 | ±0.25 |
+         | > 20.00 | ±0.37 | ±0.25 | ±0.25 | ±0.37 | ±0.37 |
+
+      2. S and C at the LM-700: the reading at 0.25 steps must show the
+         expected value. A reading one step off, and every reading of a
+         lens whose cylinder tolerance is ±0.09 (most of Klear's low
+         powers), is re-centred and read again at 0.01 steps: it passes
+         within the tolerance above, otherwise it fails.
+      3. A (QC only), ISO 21987 as in the AS/NZS ISO 21987:2011 abridged
+         table: ±16° for a cylinder of 0.125 to 0.25, ±9° to 0.50, ±6° to
+         0.75, ±4° to 1.50, ±3° to 2.50, ±2° above; no axis check below
+         0.125. Wider than ISO 8980's, to allow for mounting. The panel
+         states it under the screen and treats 180 and 1 as neighbours.
+         The 2017 edition's table was not seen.
+      4. An automatic check stays phase 2 (1, "Not in phase 1").
    5. **A reading that does not match:**
       1. At Pick: the eye's tick is only on the screen until Done, so the
          technician unticks that eye (6.5.3.5) and puts the lens in the
@@ -1151,16 +1177,16 @@ section 4 is this part. Lenses only; frames are not a medical device here.
    3. It reads `lab_usage`, `lens_lot` and the order, never the
       prescription, so it works after the lab copy is blanked at 60 days
       (`rx-retention.ts`, which blanks only `packet_snapshot`). `lab_usage`
-      and `lens_lot` rows are kept at least 2 years. **Open with Chris:**
-      the MOPH retention period and what a PDPA erasure request inside it
-      does.
+      and `lens_lot` rows are kept at least 2 years. **Default (Chris,
+      2026-12-08): nothing is deleted** until the MOPH retention period
+      and what a PDPA erasure request inside it does are decided.
 7. **Release feed v2.** Usage rows carry `lots: [{ lot_id, net_qty }]`
    adding up to the row's `net_qty`, still weekly, still with no job,
    order, eye, day or time. Contract text:
    `integration-contracts/production-usage-v2.md` (written in Operations
    PR A).
 8. **Who may hold and release a lot: Chris only** (2026-12-08), in
-   Operations. **Open with Chris:** the retention period (6.7.6.3).
+   Operations. The retention period: the default above (6.7.6.3).
 
 ---
 
@@ -1409,6 +1435,11 @@ New:
     copied from the standards before build (6.3.6.4). (2026-12-08)
 18. **One-eye warranty remake:** the glasses always come back; Klear
     never sends a single lens (6.7.5.2.1). (2026-12-08)
+19. **Build approved** (2026-12-08). Tolerances from published summaries
+    of the ISO tables (6.3.6.4); the stocked list is provisional until the
+    lens order is placed (2.3.1); safe defaults for the open questions:
+    the boxed centre for edge height (6.3.2.2.3), nothing deleted for lot
+    retention (6.7.6.3).
 
 ---
 

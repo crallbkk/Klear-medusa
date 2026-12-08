@@ -14,6 +14,7 @@ import {
 import { captureException } from "../../../lib/observability/sentry";
 import { errorKind } from "../../../lib/observability/error-kind";
 import { isLabAccount } from "../lab-gate";
+import { lensFieldsOf } from "../../../modules/lms/lens-sku";
 
 /**
  * Permissions, in the words of Medusa's role module. They are declared on
@@ -274,22 +275,28 @@ export function packetFor(
   jobId: string,
   packet: Record<string, unknown>,
 ): Record<string, unknown> {
-  if (!isLabAccount(req)) return packet;
+  // The lens each eye needs, worked out from the packet (spec 6.3.1.1).
+  // Computed for every viewer: it shows nothing the prescription does not.
+  const lens = lensFieldsOf(packet);
+  const full = lens === null ? packet : { ...packet, lens };
+  if (!isLabAccount(req)) return full;
   // Named fields only: a field added to the packet later is not shown to
   // the lab until someone decides it should be.
   const out: Record<string, unknown> = { job_ref: `lab-${jobId.slice(-8)}` };
-  for (const key of LAB_SEES_OF_PACKET) if (key in packet) out[key] = packet[key];
+  for (const key of LAB_SEES_OF_PACKET) if (key in full) out[key] = full[key];
   return out;
 }
 
-/** What the lab needs to make and box the glasses. */
+/** What the lab needs to make the glasses. Not the customer's name, phone
+ *  or address (Chris, 2026-12-05, spec 6.3.1.2): the bench never needs
+ *  them, and the parcel label comes from Medusa at Pack. */
 const LAB_SEES_OF_PACKET = [
   "frame_sku",
   "lens_type",
   "lens_index",
   "coating_addons",
   "prescription",
-  "customer",
+  "lens",
   "submitted_at",
 ] as const;
 
