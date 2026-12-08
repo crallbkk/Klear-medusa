@@ -1,7 +1,7 @@
 # LMS phase 1 — job card, scan, station queues, 24-hour clock
 
 Status: **draft for Chris's review**, 2026-12-05. Nothing here is built.
-Revision 8 (2026-12-07): the lens scan at Pick moves into phase 1 (6.5); the frame's edger trace slot (2.5); "Shipped today" on the board (6.6); lens lots, from the Operations handoff (6.7); a failed QC job is decided at QC, and lens spoiled is not offered there (6.1); the writer refuses the forward steps (including `SENT_TO_LAB`) for a lens from a held lot, which is pulled by its own step, `LOT_PULLED` (6.7.5.2); system holds swap kind in one write, key on the job's event count and check it under the lock (2.5.5). Revision 7 had six independent review rounds against the code; revision 8 had ten more. The lot push contract (6.7.2) is a draft to settle with Operations PR A. Added 2026-12-08: the lensmeter panel at Pick and QC (6.3.6).
+Revision 8 (2026-12-07): the lens scan at Pick moves into phase 1 (6.5); the frame's edger trace slot (2.5); "Shipped today" on the board (6.6); lens lots, from the Operations handoff (6.7); a failed QC job is decided at QC, and lens spoiled is not offered there (6.1); the writer refuses the forward steps (including `SENT_TO_LAB`) for a lens from a held lot, which is pulled by its own step, `LOT_PULLED` (6.7.5.2); system holds swap kind in one write, key on the job's event count and check it under the lock (2.5.5). Revision 7 had six independent review rounds against the code; revision 8 had ten more. The lot push contract (6.7.2) is a draft to settle with Operations PR A. Added 2026-12-08: the lensmeter panel at Pick, Edge and QC (6.3.6), and Chris's answers of that day (section 11, items 12 to 15).
 
 Decisions this rests on are in the storefront repo's `DECISIONS.md`,
 "LMS scope for the next phase" (2026-12-05). In short:
@@ -33,8 +33,8 @@ scanning).
    first, coloured against the 24-hour clock, with one big button to move the
    job on.
 5. **The 24-hour clock** replaces the per-stage overdue placeholders.
-6. **A lens scan at Pick**: each lens is scanned, and the writer refuses a
-   lens that is not this job's (6.5). **Decided (Chris, 2026-12-07)**: in
+6. **A lens scan at Pick**: each lens's shelf or box label is scanned, and
+   the writer refuses a SKU that is not this job's (6.5). **Decided (Chris, 2026-12-07)**: in
    phase 1, not phase 2.
 7. **The frame's edger trace slot** on the card and the Edge screen; a frame
    with no slot holds the job (2.5).
@@ -50,12 +50,13 @@ not make these harder.
 
 ## 2. Lens SKU for each eye
 
-### 2.1 The SKU naming (needs Chris's OK)
+### 2.1 The SKU naming (agreed, Chris 2026-12-05 and 2026-12-08)
 
-There is no agreed lens SKU format yet. `klear_lens_order_001.csv` lists
+Before this format, `klear_lens_order_001.csv` listed
 index, sph and cyl with no code (and is still at index 1.60), and Klear
 Operations stores lens SKUs as free text (its tests use `LENS-SV-150-M200`,
-which has no cylinder). Proposed:
+which has no cylinder). Agreed (Chris, 2026-12-05; reconfirmed
+2026-12-08):
 
 `LENS-SV-<index>-<sph>-<cyl>`
 
@@ -197,8 +198,8 @@ marking.
    PLUS, saves it to an edger slot, and records the slot on the frame's
    **product** (not each colour variant) in Medusa admin: product metadata
    `edger_trace_slot`, a whole number from 1 to the edger's slot count.
-   **To confirm on the machine:** how many slots the ALE-1200 holds (Chris
-   thinks about 500); the upper bound is a setting.
+   The edger holds 500 slots (Chris, 2026-12-08; to check on the machine
+   when it arrives); the upper bound is a setting.
 2. **Which product.** The packet's `frame_sku` can come from line metadata
    (`klear_sku`) rather than the variant (`build-packet.ts`), so the slot
    is not looked up by SKU. The packet build already has the frame line;
@@ -493,7 +494,7 @@ label printer with crisp barcodes.
 | Pick | `ready` with a printed card, and `printed` | `PRINTED` (if at `ready`), then `LENS_ISSUED` with the SKUs as scanned (6.5) | `lens_issued` |
 | Edge | `lens_issued` | `EDGED` | `edged` |
 | Mount | `edged` (includes rework from QC) | `MOUNTED` | `mounted` |
-| QC | `mounted`, and `qc_failed` (to decide) | `QC_PASSED`, or `QC_FAILED` with a typed reason; at `qc_failed`, `REWORK` or `REMAKE_STARTED` | `qc_passed` / `qc_failed`; then `edged` (Mount) or `printed` (Pick) |
+| QC | `mounted`, and `qc_failed` | `QC_PASSED`, or `QC_FAILED` with a typed reason; at `qc_failed`, `REWORK` or `REMAKE_STARTED` | `qc_passed` / `qc_failed`; then `edged` (Mount) or `printed` (Pick) |
 | Pack | `qc_passed` | `PACKED` | `packed` |
 
 1. **Pick starts production.** Done at Pick records `PRINTED` (card taken,
@@ -567,7 +568,8 @@ label printer with crisp barcodes.
          (6.3.6.3.2) shows the target reading. The types without the panel
          (6.3.6.1) get the prescription table only: `non_prescription`
          and `readers` are centred and marked; progressives are marked
-         from the lens's own engravings (to confirm with the technician).
+         from the lens's own engravings (to check when the machines arrive,
+         section 11 item 15).
       2. ST-1200 PLUS: block the lens, box mode, with the marking dots on
          the horizontal line; mark R and L.
       3. ALE-1200: recall the trace slot and enter PD per eye (20.00 to
@@ -577,7 +579,10 @@ label printer with crisp barcodes.
       **Sphere, cylinder and axis are not typed into either machine:** the
       axis is set by the marking and the blocking. Source: the seller's
       ALE-1200 operation video (YouTube `MldGjPCm32U`, 5:10 to 5:45).
-      **To confirm with the lab's technician before build.** **No OC
+      **To verify when the machines arrive** (not here yet, Chris
+      2026-12-08): the build follows this, and the Edge and lensmeter
+      screens are adjusted after the first jobs on the real machines.
+      **No OC
       height:** the packet has none (`PrescriptionData` holds SPH, CYL, AXIS, ADD and PD).
       **Open with Chris:** whether single vision is centred on the boxed
       centre (the edger's default) or a fitting height is collected.
@@ -601,7 +606,7 @@ label printer with crisp barcodes.
    technician matches picture to picture instead of reading a table. The
    layout copies the real screen, taken from a seller's LM-700 demo video
    (hyvisionstar.com, `LM-700-C.mp4`, at 2:06; the same model name as
-   the lab's Supore unit, so the lab confirms the screen matches): a blue screen, the round
+   the lab's Supore unit; to check when it arrives, section 11 item 15): a blue screen, the round
    target with a yellow crosshair, the eye letter (R or L) top right, then
    boxes for S, C, A, H and V, "MARKING OK" under the target, and the
    bottom buttons drawn but inactive.
@@ -609,9 +614,21 @@ label printer with crisp barcodes.
       `polarised_sport`. None for the progressive types (the panel would
       need the distance reference point, not shown), `non_prescription` (no
       prescription) or `readers`: a readers lens reads sph + ADD, and 2.2
-      says ADD does not change the SKU. **Open with Chris:** how a readers
-      lens is picked; until then, no panel for readers. Jobs without the
-      panel keep the prescription table alone.
+      says ADD does not change the SKU. **Open with Chris** (unsure,
+      2026-12-08); **recommended:** a readers lens is a single-vision lens
+      of power sph + ADD, same cylinder and axis, using each eye's own ADD
+      (a readers order with no ADD counts as ADD 0), so its SKU, Pick and
+      panel use sph + ADD; it is edged on the near PD (about 3 to 4 mm
+      less than the distance PD for the pair, 6.3.2.2.3), and the stocked
+      powers must include the resulting plus powers. **Blocks building
+      the readers path:** 2.2 builds every SKU from the distance sphere,
+      so Pick would enforce the wrong power for a readers order with an
+      ADD in either eye, and no hold catches it (the unstocked check,
+      2.3.5, sees a stocked distance SKU). So the rule is decided before
+      the build starts, and the build adds what it needs (lens type and
+      ADD in `lensSkuForEye`, a test in section 10). No panel for readers
+      until then. Jobs
+      without the panel keep the prescription table alone.
    2. **The values** come from the per-eye minus-cylinder prescription the
       packet route already gives a lab account (6.3.1.1, 2.2), so the panel
       adds no data to what the lab sees. They are written the way the
@@ -627,28 +644,38 @@ label printer with crisp barcodes.
       3. At QC (mounted lens): S, C and A. With no cylinder, A shows 180,
          not highlighted (to confirm on the unit, item 6).
       4. H and V (prism) are left empty and not checked in phase 1.
-   4. **Tolerance** (proposed; **to agree with Chris before build**).
+   4. **Tolerance** (proposed; **to agree with Chris before build**;
+      recommended: the ISO standards rather than the US ANSI Z80.1:
+      ISO 8980-1 for the uncut lens at Pick, ISO 21987 for the mounted
+      lens at QC. **Before build, copy the exact sphere, cylinder and
+      axis values from the standards' tables;** the numbers below are
+      placeholders).
       1. S and C: the reading at 0.25 steps must show the expected value.
          A reading one step off is re-centred and read again with the
-         LM-700 at 0.01 steps: it passes within ±0.12 D of the expected
-         value (ISO 8980-1), otherwise it fails.
+         LM-700 at 0.01 steps (if the standard's tolerance is tighter
+         than ±0.12 D, every reading is re-read at 0.01 steps): it passes within the standard's tolerance
+         of the expected value, otherwise it fails. Placeholder ±0.12 D
+         for both; the standard's cylinder tolerance for low cylinders
+         may be tighter, and power tolerances widen for strong lenses.
       2. A (QC only): the axis may differ by a tolerance that
          shrinks as the cylinder grows; the panel states it under the
-         screen, and treats 180 and 1 as neighbours. The prototype uses
-         ANSI Z80.1's bands as a placeholder (±14° at 0.25 cylinder, ±7°
-         to 0.50, ±5° to 0.75, ±3° to 1.50, ±2° above); ISO 21987 is
-         looser.
+         screen, and treats 180 and 1 as neighbours. The prototype shows
+         ANSI Z80.1's bands (±14° at 0.25 cylinder, ±7° to 0.50, ±5° to
+         0.75, ±3° to 1.50, ±2° above); the ISO bands are believed a little
+         looser, to take from ISO 21987 before build.
       3. An automatic check stays phase 2 (1, "Not in phase 1").
    5. **A reading that does not match:**
       1. At Pick: the eye's tick is only on the screen until Done, so the
          technician unticks that eye (6.5.3.5) and puts the lens in the
-         **ops tray**, not back on the shelf: its envelope scanned as the
-         right SKU, so the label or the lens inside is wrong, and the next
-         job would pick it. Then Problem, note, naming the eye and the lot
+         **ops tray**, not back on the shelf: its shelf or box label
+         scanned as the right SKU, so the lens was filed in the wrong bin
+         or its envelope is mislabelled, and the next job would pick it.
+         Then Problem, note, naming the eye and the lot
          number **printed on the envelope** (the lot field holds only the
          prefill). Ops reports it to Operations, which decides whether to
-         hold the lot (6.7): one mislabelled envelope may mean a
-         mislabelled lot. No issue is recorded until `LENS_ISSUED`.
+         hold the lot (6.7): if the envelope's printed power is wrong (not
+         just the bin), one mislabelled envelope may mean a mislabelled
+         lot. No issue is recorded until `LENS_ISSUED`.
          **Accepted limit for phase 1:** the LMS has no quarantine record;
          the lens stays in the on-hand count until the next count, and
          the ops tray is checked daily (proposed).
@@ -660,7 +687,8 @@ label printer with crisp barcodes.
    6. **The LM-700 must be set to minus cylinder, 0.25 steps** (except
       the re-measure in 6.3.6.4.1), or the
       numbers will not match even for the right lens. The panel says so
-      under the screen. **To check on the lab's unit before build:** that
+      under the screen. **To set and check when the LM-700 arrives** (a
+      menu setting; not here yet, Chris 2026-12-08): that
       it is set this way (the demo video does not show the mode), that it
       shows A as 180 with no cylinder (not blank or the last axis), and
       that it shows a zero cylinder as "+0.00".
@@ -684,9 +712,17 @@ costs an edged lens and hours of the 24; found at Pick it costs a scan.
 
 1. **What is scanned:** the lens's SKU barcode (Code 128 of the SKU in
    2.1). `production.ts` already calls the issued SKUs "the SKU on each
-   lens envelope". **To decide before build:** whether every envelope gets
-   a Klear SKU label at goods-in, or the technician scans the shelf label.
-   A shelf-label scan proves the right bin, not the right envelope.
+   lens envelope"; in the build that text becomes "the SKU on the shelf or
+   box label". **Decided (Chris, 2026-12-08): the technician scans the
+   shelf or box label;** envelopes are not labelled at goods-in. The scan
+   proves the right bin, not the right envelope. For single-vision and
+   polarised sport lenses, the lensmeter panel at Pick (6.3.6) lets the
+   technician catch a lens of the wrong power in the right bin; for the
+   other types, it is first caught at QC. A lens of the wrong index or
+   material but the right power reads the same on the lensmeter and is
+   not caught at any station in phase 1: the accepted cost of not
+   labelling envelopes. A refused scan means the wrong bin was scanned;
+   the lens may not have left the shelf yet.
 2. **Each piece has an eye.** `LENS_ISSUED` sends `detail.lenses` as
    `[{ eye: "R" | "L", sku, lot_id }]` (lot from 6.7), and each `lab_usage`
    row gets `eye` and `lot_id`. The eyes to issue are both at a first
@@ -1100,8 +1136,8 @@ section 4 is this part. Lenses only; frames are not a medical device here.
    order, eye, day or time. Contract text:
    `integration-contracts/production-usage-v2.md` (written in Operations
    PR A).
-8. **Open with Chris:** who may hold and release a lot (assumed Manager
-   or owner, in Operations); the retention period (item 6.3).
+8. **Who may hold and release a lot: Chris only** (2026-12-08), in
+   Operations. **Open with Chris:** the retention period (item 6.3).
 
 ---
 
@@ -1330,6 +1366,14 @@ New:
    no slot holds the job (2.5). (2026-12-07)
 10. **"Shipped today"** on the board until midnight (6.6). (2026-12-07)
 11. **Lens lots**: build traceability by lot, both sides (6.7). (2026-12-07)
+12. **Pick scans the shelf or box label**; envelopes are not labelled
+    (6.5.1). (2026-12-08)
+13. **Lot hold and release:** Chris only (6.7.8). (2026-12-08)
+14. **Edger slots:** 500 (2.5.1). (2026-12-08)
+15. **Machines:** not here yet. The Edge workflow (including how
+    progressives are marked), the LM-700 screen and settings, and the
+    edger's slot count are checked when they arrive, after the
+    build (2.5.1, 6.3.2.2, 6.3.6, 6.3.6.6). (2026-12-08)
 
 ---
 
