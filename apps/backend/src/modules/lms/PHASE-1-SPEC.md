@@ -650,7 +650,10 @@ label printer with crisp barcodes.
 ### 6.4 Screen basics
 
 1. Touch targets at least 48 px; key text readable from about 1 m.
-2. A sound and a flash for a refused scan or step.
+2. A sound and a flash for a refused scan or step. A refused lens scan
+   at Pick is shown large across the top of the job view, not only next
+   to the scan box (Chris, 2026-12-08): the technician is looking at the
+   lens, not the box (6.5.3.1).
 3. Works on a tablet at the bench and on a desktop.
 
 ### 6.5 The lens scan at Pick
@@ -692,9 +695,14 @@ costs an edged lens and hours of the 24; found at Pick it costs a scan.
    with its expected SKU, shelf position, lot list (6.7.3) and an empty
    tick. A lens scan (5.3) fills the tick of an eye still waiting for that
    SKU, R first. The same SKU for both eyes needs two scans.
-   1. A SKU that fits no waiting eye: the refusal sound and flash, "Wrong
-      lens. Put it back." Nothing is recorded.
-   2. A lens scan with no job open is refused the same way.
+   1. A SKU that fits no waiting eye: the refusal sound and a large red
+      "WRONG LENS" alert at the top of the job view, naming the SKU that
+      was scanned: "This is the wrong lens. Put it back on its shelf."
+      It clears on the next lens or card scan, a typed SKU, Untick, Done,
+      or when the job closes. Nothing is recorded.
+   2. A lens scan with no job open is refused with the same sound and a
+      large alert across the top of Pick: "No job open. Scan the job card
+      first."
    3. A damaged label: the SKU may be typed in the same box, and is
       checked the same way.
    4. Done is offered only when every eye to issue is ticked.
