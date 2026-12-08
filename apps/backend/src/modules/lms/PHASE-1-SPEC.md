@@ -1,7 +1,7 @@
 # LMS phase 1 — job card, scan, station queues, 24-hour clock
 
 Status: **draft for Chris's review**, 2026-12-05. Nothing here is built.
-Revision 8 (2026-12-07): the lens scan at Pick moves into phase 1 (6.5); the frame's edger trace slot (2.5); "Shipped today" on the board (6.6); lens lots, from the Operations handoff (6.7); a failed QC job is decided at QC, and lens spoiled is not offered there (6.1); the writer refuses the forward steps (including `SENT_TO_LAB`) for a lens from a held lot, which is pulled by its own step, `LOT_PULLED` (6.7.5.2); system holds swap kind in one write, key on the job's event count and check it under the lock (2.5.5). Revision 7 had six independent review rounds against the code; revision 8 had ten more. The lot push contract (6.7.2) is a draft to settle with Operations PR A.
+Revision 8 (2026-12-07): the lens scan at Pick moves into phase 1 (6.5); the frame's edger trace slot (2.5); "Shipped today" on the board (6.6); lens lots, from the Operations handoff (6.7); a failed QC job is decided at QC, and lens spoiled is not offered there (6.1); the writer refuses the forward steps (including `SENT_TO_LAB`) for a lens from a held lot, which is pulled by its own step, `LOT_PULLED` (6.7.5.2); system holds swap kind in one write, key on the job's event count and check it under the lock (2.5.5). Revision 7 had six independent review rounds against the code; revision 8 had ten more. The lot push contract (6.7.2) is a draft to settle with Operations PR A. Added 2026-12-08: the lensmeter panel at Pick and QC (6.3.6).
 
 Decisions this rests on are in the storefront repo's `DECISIONS.md`,
 "LMS scope for the next phase" (2026-12-05). In short:
@@ -554,7 +554,9 @@ label printer with crisp barcodes.
 2. What the station needs, large, R always on the left:
    1. Pick: the two lens SKUs and shelf positions, the frame SKU, and a
       tick per eye as each lens is scanned (6.5), and the lot list per
-      piece (6.7).
+      piece (6.7). After each lens scan, the lensmeter panel (6.3.6,
+      single-power types) for that eye, so the technician can read the
+      uncut lens before it goes in the tray.
    2. Edge: the edger trace slot first (2.5), then SPH, CYL, AXIS (minus
       cylinder) and PD per eye to type into the ALE-1200, in the edger's
       order, and "mark R and L before deblocking". **No OC height:** the
@@ -563,9 +565,10 @@ label printer with crisp barcodes.
       centre (the edger's default) or a fitting height is collected.
    3. Mount: the frame.
    4. QC: the prescription to compare with the LM-700 reading (minus
-      cylinder, as cut). The technician compares by eye in phase 1; the
-      screen may show the tolerances as a reminder. At `qc_failed`, the
-      rework and remake choices (6.1.3).
+      cylinder, as cut), and the lensmeter panel (6.3.6, single-power
+      types) for each eye. The technician compares by eye in phase 1; the
+      panel shows the axis tolerance under the screen (6.3.6.4). At
+      `qc_failed`, the rework and remake choices (6.1.3).
    5. Pack: "Shred the card".
 3. One primary button, "Done → MOUNT" (the next station). No status
    dropdown.
@@ -575,6 +578,74 @@ label printer with crisp barcodes.
    (`decide`, `alsoOffered`), and steps go through
    `POST /admin/lab-jobs/:id/actions` with the same key and
    `expected_version` handling as the job page.
+6. **The lensmeter panel** (Chris, 2026-12-08). A drawing of the LM-700's
+   measuring screen showing what it should read for one eye, so the
+   technician matches picture to picture instead of reading a table. The
+   layout copies the real screen, taken from a seller's LM-700 demo video
+   (hyvisionstar.com, `LM-700-C.mp4`, at 2:06; the same model name as
+   the lab's Supore unit, so the lab confirms the screen matches): a blue screen, the round
+   target with a yellow crosshair, the eye letter (R or L) top right, then
+   boxes for S, C, A, H and V, "MARKING OK" under the target, and the
+   bottom buttons drawn but inactive.
+   1. **Which jobs get it:** the single-power types, `single_vision` and
+      `polarised_sport`. None for the progressive types (the panel would
+      need the distance reference point, not shown), `non_prescription` (no
+      prescription) or `readers`: a readers lens reads sph + ADD, and 2.2
+      says ADD does not change the SKU. **Open with Chris:** how a readers
+      lens is picked; until then, no panel for readers. Jobs without the
+      panel keep the prescription table alone.
+   2. **The values** come from the per-eye minus-cylinder prescription the
+      packet route already gives a lab account (6.3.1.1, 2.2), so the panel
+      adds no data to what the lab sees. They are written the way the
+      LM-700 writes them: two decimals, an ASCII minus sign ("-"), a plus
+      sign on zero ("+0.00").
+   3. **What to match is highlighted** (yellow boxes):
+      1. At Pick (uncut lens): S and C. A shows "---" whatever the
+         cylinder: an uncut lens reads its axis wherever it sits until it
+         is marked at Edge.
+      2. At QC (mounted lens): S, C and A. With no cylinder, A shows 180,
+         not highlighted (to confirm on the unit, item 6).
+      3. H and V (prism) are left empty and not checked in phase 1.
+   4. **Tolerance** (proposed; **to agree with Chris before build**).
+      1. S and C: the reading at 0.25 steps must show the expected value.
+         A reading one step off is re-centred and read again with the
+         LM-700 at 0.01 steps: it passes within ±0.12 D of the expected
+         value (ISO 8980-1), otherwise it fails.
+      2. A (QC only): the axis may differ by a tolerance that
+         shrinks as the cylinder grows; the panel states it under the
+         screen, and treats 180 and 1 as neighbours. The prototype uses
+         ANSI Z80.1's bands as a placeholder (±14° at 0.25 cylinder, ±7°
+         to 0.50, ±5° to 0.75, ±3° to 1.50, ±2° above); ISO 21987 is
+         looser.
+      3. An automatic check stays phase 2 (1, "Not in phase 1").
+   5. **A reading that does not match:**
+      1. At Pick: the eye's tick is only on the screen until Done, so the
+         technician unticks that eye (6.5.3.5) and puts the lens in the
+         **ops tray**, not back on the shelf: its envelope scanned as the
+         right SKU, so the label or the lens inside is wrong, and the next
+         job would pick it. Then Problem, note, naming the eye and the lot
+         number **printed on the envelope** (the lot field holds only the
+         prefill). Ops reports it to Operations, which decides whether to
+         hold the lot (6.7): one mislabelled envelope may mean a
+         mislabelled lot. No issue is recorded until `LENS_ISSUED`.
+         **Accepted limit for phase 1:** the LMS has no quarantine record;
+         the lens stays in the on-hand count until the next count, and
+         the ops tray is checked daily (proposed).
+      2. At QC: `QC_FAILED` (6.1).
+      3. Either way the typed text names what is off ("L axis", "R
+         sphere"), never the numbers: event detail is free text, and
+         nothing blanks prescription numbers there when the prescription
+         is blanked.
+   6. **The LM-700 must be set to minus cylinder, 0.25 steps** (except
+      the re-measure in 6.3.6.4.1), or the
+      numbers will not match even for the right lens. The panel says so
+      under the screen. **To check on the lab's unit before build:** that
+      it is set this way (the demo video does not show the mode), that it
+      shows A as 180 with no cylinder (not blank or the last axis), and
+      that it shows a zero cylinder as "+0.00".
+   7. The panel is a picture with a text alternative ("Expected LM-700
+      reading, left lens: S -2.00, C -0.50"). It records nothing; the
+      lensmeter takes no data from the LMS (decisions at the top, item 6).
 
 ### 6.4 Screen basics
 
@@ -627,6 +698,11 @@ costs an edged lens and hours of the 24; found at Pick it costs a scan.
    3. A damaged label: the SKU may be typed in the same box, and is
       checked the same way.
    4. Done is offered only when every eye to issue is ticked.
+   5. A tick can be cleared before Done ("Untick"), for a lens whose
+      lensmeter reading does not match (6.3.6.5). It is screen state only.
+      Unticking also resets that eye's lot choice to the prefill (6.7.3);
+      the technician then chooses the lot printed on the replacement
+      envelope, and tells ops if it is the set-aside lens's lot.
 4. **The writer enforces it**; the screen only helps (6.3.5).
    1. **Parsing.** `decide` parses the new shape with a new parser,
       `pieceList`, of `{ eye, sku, lot_id }` (one piece per eye, no eye
