@@ -14,7 +14,8 @@ Decisions this rests on are in the storefront repo's `DECISIONS.md`,
 4. The job card prints by itself the moment the order is paid, at any hour.
 5. Target volume about 1,000 pairs a week, several technicians.
 6. The Supore machines (ALE-1200 edger, ST-1200 PLUS tracer, LM-700
-   lensmeter) take no data from the LMS; values are typed into them.
+   lensmeter) take no data from the LMS. PD and height are typed in; the
+   axis is set by marking the lens on the LM-700 (6.3.2.2).
 
 Background: `README.md` in this folder (what is built) and
 `Klear-accounting/LENGOLF research/LAB-LMS-UX-RESEARCH.md` (why stations and
@@ -87,7 +88,7 @@ A pure function in this module, `lensSkuForEye(index, sph, cyl, axis)`:
    `types.ts` here). The standard conversion: new sph = sph + cyl, new cyl =
    −cyl, new axis = axis ± 90 (kept within 1–180). The card and the screens
    show the **converted** prescription, labelled "minus cylinder", because
-   that is the lens that is cut and the axis the edger is given.
+   that is the lens that is cut and the axis the lens is marked at.
 2. **Cylinder in 0.25 steps is stocked, never rounded** (Chris,
    2026-12-05). Every cylinder on the 0.25 grid has its own SKU, e.g.
    `LENS-SV-156-M100-M075`. Whether that SKU is carried is the stocked list
@@ -187,7 +188,8 @@ for "Lens not stocked". The board keeps only the yes or no, never the SKU.
 
 The ALE-1200 takes no data from the LMS (heading, item 6), but it keeps
 frame shapes in numbered memory slots. The technician recalls the shape by
-its slot, then types the prescription.
+its slot, then enters PD and height (6.3.2.2.3); the axis comes from the
+marking.
 
 1. **Traced once per frame model, not per job.** Klear sells stock frame
    models; every frame of one model has the same shape, whatever its
@@ -557,10 +559,26 @@ label printer with crisp barcodes.
       piece (6.7). After each lens scan, the lensmeter panel (6.3.6,
       single-power types) for that eye, so the technician can read the
       uncut lens before it goes in the tray.
-   2. Edge: the edger trace slot first (2.5), then SPH, CYL, AXIS (minus
-      cylinder) and PD per eye to type into the ALE-1200, in the edger's
-      order, and "mark R and L before deblocking". **No OC height:** the
-      packet has none (`PrescriptionData` holds SPH, CYL, AXIS, ADD and PD).
+   2. Edge: the edger trace slot first (2.5), then three machine steps,
+      each with a drawing of that machine's screen (as 6.3.6):
+      1. LM-700: mark each lens. With cylinder, turn the lens until A
+         reads the job's axis (S and C as expected), then press the
+         marking pins; without, centre it and mark. The lensmeter panel
+         (6.3.6.3.2) shows the target reading. The types without the panel
+         (6.3.6.1) get the prescription table only: `non_prescription`
+         and `readers` are centred and marked; progressives are marked
+         from the lens's own engravings (to confirm with the technician).
+      2. ST-1200 PLUS: block the lens, box mode, with the marking dots on
+         the horizontal line; mark R and L.
+      3. ALE-1200: recall the trace slot and enter PD per eye (20.00 to
+         40.00) and height (the boxed centre, 0.00, until the open
+         question below is decided); or enter them on the ST-1200, which
+         passes them to the edger with the shape.
+      **Sphere, cylinder and axis are not typed into either machine:** the
+      axis is set by the marking and the blocking. Source: the seller's
+      ALE-1200 operation video (YouTube `MldGjPCm32U`, 5:10 to 5:45).
+      **To confirm with the lab's technician before build.** **No OC
+      height:** the packet has none (`PrescriptionData` holds SPH, CYL, AXIS, ADD and PD).
       **Open with Chris:** whether single vision is centred on the boxed
       centre (the edger's default) or a fitting height is collected.
    3. Mount: the frame.
@@ -603,9 +621,12 @@ label printer with crisp barcodes.
       1. At Pick (uncut lens): S and C. A shows "---" whatever the
          cylinder: an uncut lens reads its axis wherever it sits until it
          is marked at Edge.
-      2. At QC (mounted lens): S, C and A. With no cylinder, A shows 180,
+      2. At Edge, before marking: S, C and A, with A the job's axis: the
+         technician turns the lens until A reads it, then marks
+         (6.3.2.2.1).
+      3. At QC (mounted lens): S, C and A. With no cylinder, A shows 180,
          not highlighted (to confirm on the unit, item 6).
-      3. H and V (prism) are left empty and not checked in phase 1.
+      4. H and V (prism) are left empty and not checked in phase 1.
    4. **Tolerance** (proposed; **to agree with Chris before build**).
       1. S and C: the reading at 0.25 steps must show the expected value.
          A reading one step off is re-centred and read again with the
