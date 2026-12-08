@@ -1,7 +1,7 @@
 # LMS phase 1 — job card, scan, station queues, 24-hour clock
 
 Status: **draft for Chris's review**, 2026-12-05. Nothing here is built.
-Revision 8 (2026-12-07): the lens scan at Pick moves into phase 1 (6.5); the frame's edger trace slot (2.5); "Shipped today" on the board (6.6); lens lots, from the Operations handoff (6.7); a failed QC job is decided at QC, and lens spoiled is not offered there (6.1); the writer refuses the forward steps (including `SENT_TO_LAB`) for a lens from a held lot, which is pulled by its own step, `LOT_PULLED` (6.7.5.2); system holds swap kind in one write, key on the job's event count and check it under the lock (2.5.5). Revision 7 had six independent review rounds against the code; revision 8 had ten more. The lot push contract (6.7.2) is a draft to settle with Operations PR A. Added 2026-12-08: the lensmeter panel at Pick, Edge and QC (6.3.6), and Chris's answers of that day (section 11, items 12 to 15).
+Revision 8 (2026-12-07): the lens scan at Pick moves into phase 1 (6.5); the frame's edger trace slot (2.5); "Shipped today" on the board (6.6); lens lots, from the Operations handoff (6.7); a failed QC job is decided at QC, and lens spoiled is not offered there (6.1); the writer refuses the forward steps (including `SENT_TO_LAB`) for a lens from a held lot, which is pulled by its own step, `LOT_PULLED` (6.7.5.2); system holds swap kind in one write, key on the job's event count and check it under the lock (2.5.5). Revision 7 had six independent review rounds against the code; revision 8 had ten more. The lot push contract (6.7.2) is a draft to settle with Operations PR A. Added 2026-12-08: the lensmeter panel at Pick, Edge and QC (6.3.6), and Chris's answers of that day (section 11, items 12 to 18).
 
 Decisions this rests on are in the storefront repo's `DECISIONS.md`,
 "LMS scope for the next phase" (2026-12-05). In short:
@@ -81,29 +81,53 @@ packet view (2.4).
 
 ### 2.2 The rule
 
-A pure function in this module, `lensSkuForEye(index, sph, cyl, axis)`:
+A pure function in this module, `lensSkuForEye(index, lensType, sph, cyl, axis, add)`:
 
 1. **Plus cylinder is converted to minus cylinder.** The prescription is
    stored "as written": the storefront accepts cylinder from −2.00 to +2.00
    and nothing converts it today (`schema.ts` on the storefront, and
    `types.ts` here). The standard conversion: new sph = sph + cyl, new cyl =
    −cyl, new axis = axis ± 90 (kept within 1–180). The card and the screens
-   show the **converted** prescription, labelled "minus cylinder", because
+   show the **converted** prescription, labelled "minus cylinder" (for
+   readers also "readers: SPH includes ADD", 3.2.2), because
    that is the lens that is cut and the axis the lens is marked at.
 2. **Cylinder in 0.25 steps is stocked, never rounded** (Chris,
    2026-12-05). Every cylinder on the 0.25 grid has its own SKU, e.g.
    `LENS-SV-156-M100-M075`. Whether that SKU is carried is the stocked list
    (2.3), not this function.
-3. Sphere or cylinder off the 0.25 grid is a data fault with a plain reason.
-4. Returns the SKU, or a reason it has none.
+3. Sphere or cylinder off the 0.25 grid, or for `readers` an ADD off it,
+   is a data fault with a plain reason.
+4. **Readers** (Chris, 2026-12-08): for lens type `readers`, the eye's own
+   ADD (`add_right` / `add_left`; none counts as 0) is added to the sphere
+   (before or after step 1, the result is the same); cylinder and axis are
+   unchanged. The result is a single-vision SKU like any other.
+5. Returns the SKU, or a reason it has none.
 
-Add and PD do not change the SKU.
+Steps 1 and 4 are one pure helper, `lensPowerForEye(lensType, sph, cyl,
+axis, add)`, which returns the **as-cut power**: minus cylinder, and
+sph + ADD for readers. `lensSkuForEye` uses it, and so do the packet
+route's computed prescription (6.3.1.1), the card's table (3.2.2), the
+screens and the lensmeter panel (6.3.6.2): every place that shows the
+power a lens should read shows this one. For a fault (step 3) it returns
+the same reason, and the screens show the fault, not a power.
+
+A second pure helper, `pdForEye(lensType, pd)`, returns the **PD to edge
+at**: the packet's monocular PD, or for `readers` the near PD, that PD
+less `READERS_NEAR_PD_OFFSET_MM` per eye (a constant in this module,
+1.5 mm, so 3 mm for the pair; **for Chris to confirm before build**,
+within the "about 3 to 4 mm for the pair" he accepted). It applies to
+every readers order, whatever its ADD. Every LMS prescription table (the
+card, the Edge screen, Pick, QC and the ops job page) shows this value,
+never the distance PD for readers.
+
+ADD changes the SKU only for readers; PD never does.
 
 ### 2.3 What Klear stocks
 
 1. **The stocked range is a list in this module**: the SKUs Klear carries,
    per index, kept in code from the opening lens order (rewritten for 1.56 /
-   1.67, on a 0.25 cylinder grid, from the new supplier). It is not taken
+   1.67, on a 0.25 cylinder grid, from the new supplier). The readers
+   plus powers (2.2.4) are added to it when readers go on sale. It is not taken
    from the stock snapshot (`lens_lot_snapshot` once 6.7 ships), which is
    replaced whole on each sync; an empty or late snapshot must not stop
    every card.
@@ -358,8 +382,11 @@ about 1 m.
 1. **Top**: the job reference (section 5) as a Code 128 barcode and in
    large text; due time, e.g. "Due SAT 14:05".
 2. **Prescription table**, R row above L row, R always first, the same as
-   every LMS screen: SPH, CYL, AXIS (minus cylinder, 2.2), ADD if any, PD
-   per eye (monocular, as in the packet).
+   every LMS screen: SPH, CYL, AXIS (the as-cut power, 2.2: minus
+   cylinder; for readers, sph + ADD, labelled "readers: SPH includes ADD",
+   and the ADD column shows "(included)"), ADD if any, PD per eye
+   (`pdForEye`, 2.2: monocular, as in the packet; for readers the near PD,
+   labelled "near PD").
 3. **Lens per eye**: SKU as text and barcode, and its shelf position if one
    is recorded.
 4. **Frame**: frame SKU and name, and the edger trace slot in large type,
@@ -537,8 +564,10 @@ label printer with crisp barcodes.
    packet route and is **recorded** as a view, as today. It checks the
    job's status before showing anything (README: a job at `ready` with
    status `pending_rx` holds an old packet).
-   1. The packet route gains three computed fields, the lens SKU per eye,
-      the minus-cylinder prescription and the frame's edger trace slot
+   1. The packet route gains four computed fields, the lens SKU per eye,
+      the as-cut prescription (`lensPowerForEye`, 2.2: minus cylinder,
+      and sph + ADD for readers), the PD to edge at (`pdForEye`, 2.2) and
+      the frame's edger trace slot
       (2.5), added to the named list a lab
       account is given (`LAB_SEES_OF_PACKET` in `production-http.ts`).
    2. **The lab screens drop the customer's name, phone and address too**
@@ -567,29 +596,35 @@ label printer with crisp barcodes.
          marking pins; without, centre it and mark. The lensmeter panel
          (6.3.6.3.2) shows the target reading. The types without the panel
          (6.3.6.1) get the prescription table only: `non_prescription`
-         and `readers` are centred and marked; progressives are marked
+         is centred and marked; progressives are marked
          from the lens's own engravings (to check when the machines arrive,
          section 11 item 15).
       2. ST-1200 PLUS: block the lens, box mode, with the marking dots on
          the horizontal line; mark R and L.
       3. ALE-1200: recall the trace slot and enter PD per eye (20.00 to
-         40.00) and height (the boxed centre, 0.00, until the open
-         question below is decided); or enter them on the ST-1200, which
-         passes them to the edger with the shape.
-      **Sphere, cylinder and axis are not typed into either machine:** the
-      axis is set by the marking and the blocking. Source: the seller's
-      ALE-1200 operation video (YouTube `MldGjPCm32U`, 5:10 to 5:45).
-      **To verify when the machines arrive** (not here yet, Chris
-      2026-12-08): the build follows this, and the Edge and lensmeter
-      screens are adjusted after the first jobs on the real machines.
-      **No OC
-      height:** the packet has none (`PrescriptionData` holds SPH, CYL, AXIS, ADD and PD).
-      **Open with Chris:** whether single vision is centred on the boxed
-      centre (the edger's default) or a fitting height is collected.
+         40.00) and height. The PD shown is `pdForEye` (2.2): for
+         `readers`, the near PD, as on the card. The height is the boxed
+         centre, 0.00, until the open question below is decided. PD and
+         height can instead be entered on the ST-1200, which passes them
+         to the edger with the shape.
+
+         **Sphere, cylinder and axis are not typed into either
+         machine:** the axis is set by the marking and the blocking.
+         Source: the seller's ALE-1200 operation video (YouTube
+         `MldGjPCm32U`, 5:10 to 5:45). **To verify when the machines
+         arrive** (not here yet, Chris 2026-12-08): the build follows
+         this, and the Edge and lensmeter screens are adjusted after the
+         first jobs on the real machines.
+
+         **No OC height:** the packet has none (`PrescriptionData` holds
+         SPH, CYL, AXIS, ADD and PD). **Open with Chris:** whether
+         the single-power types are centred on the boxed centre (the
+         edger's default) or a fitting height is collected.
    3. Mount: the frame.
-   4. QC: the prescription to compare with the LM-700 reading (minus
-      cylinder, as cut), and the lensmeter panel (6.3.6, single-power
-      types) for each eye. The technician compares by eye in phase 1; the
+   4. QC: the prescription to compare with the LM-700 reading (the
+      as-cut power, 2.2: minus cylinder, sph + ADD for readers), and the
+      lensmeter panel (6.3.6, single-power types) for each eye. The
+      technician compares by eye in phase 1; the
       panel shows the axis tolerance under the screen (6.3.6.4). At
       `qc_failed`, the rework and remake choices (6.1.3).
    5. Pack: "Shred the card".
@@ -610,27 +645,16 @@ label printer with crisp barcodes.
    target with a yellow crosshair, the eye letter (R or L) top right, then
    boxes for S, C, A, H and V, "MARKING OK" under the target, and the
    bottom buttons drawn but inactive.
-   1. **Which jobs get it:** the single-power types, `single_vision` and
-      `polarised_sport`. None for the progressive types (the panel would
-      need the distance reference point, not shown), `non_prescription` (no
-      prescription) or `readers`: a readers lens reads sph + ADD, and 2.2
-      says ADD does not change the SKU. **Open with Chris** (unsure,
-      2026-12-08); **recommended:** a readers lens is a single-vision lens
-      of power sph + ADD, same cylinder and axis, using each eye's own ADD
-      (a readers order with no ADD counts as ADD 0), so its SKU, Pick and
-      panel use sph + ADD; it is edged on the near PD (about 3 to 4 mm
-      less than the distance PD for the pair, 6.3.2.2.3), and the stocked
-      powers must include the resulting plus powers. **Blocks building
-      the readers path:** 2.2 builds every SKU from the distance sphere,
-      so Pick would enforce the wrong power for a readers order with an
-      ADD in either eye, and no hold catches it (the unstocked check,
-      2.3.5, sees a stocked distance SKU). So the rule is decided before
-      the build starts, and the build adds what it needs (lens type and
-      ADD in `lensSkuForEye`, a test in section 10). No panel for readers
-      until then. Jobs
-      without the panel keep the prescription table alone.
-   2. **The values** come from the per-eye minus-cylinder prescription the
-      packet route already gives a lab account (6.3.1.1, 2.2), so the panel
+   1. **Which jobs get it:** the single-power types, `single_vision`,
+      `polarised_sport` and `readers`. A readers lens is a single-vision
+      lens of power sph + ADD (2.2.4; Chris, 2026-12-08), so its panel
+      shows sph + ADD, same cylinder and axis. None for the progressive
+      types (the panel would need the distance reference point, not
+      shown) or `non_prescription` (no prescription). Jobs without the
+      panel keep the prescription table alone.
+   2. **The values** come from the per-eye as-cut prescription
+      (`lensPowerForEye`, 2.2; sph + ADD for readers) the packet route
+      already gives a lab account (6.3.1.1), so the panel
       adds no data to what the lab sees. They are written the way the
       LM-700 writes them: two decimals, an ASCII minus sign ("-"), a plus
       sign on zero ("+0.00").
@@ -642,19 +666,18 @@ label printer with crisp barcodes.
          technician turns the lens until A reads it, then marks
          (6.3.2.2.1).
       3. At QC (mounted lens): S, C and A. With no cylinder, A shows 180,
-         not highlighted (to confirm on the unit, item 6).
+         not highlighted (to confirm on the unit, 6.3.6.6).
       4. H and V (prism) are left empty and not checked in phase 1.
-   4. **Tolerance** (proposed; **to agree with Chris before build**;
-      recommended: the ISO standards rather than the US ANSI Z80.1:
-      ISO 8980-1 for the uncut lens at Pick, ISO 21987 for the mounted
-      lens at QC. **Before build, copy the exact sphere, cylinder and
-      axis values from the standards' tables;** the numbers below are
-      placeholders).
+   4. **Tolerance** (agreed, Chris 2026-12-08): the ISO standards rather
+      than the US ANSI Z80.1: ISO 8980-1 for the uncut lens at Pick, ISO
+      21987 for the mounted lens at QC. **Before build, copy the exact
+      sphere, cylinder and axis values from the standards' tables;** the
+      numbers below are placeholders.
       1. S and C: the reading at 0.25 steps must show the expected value.
          A reading one step off is re-centred and read again with the
          LM-700 at 0.01 steps (if the standard's tolerance is tighter
-         than ±0.12 D, every reading is re-read at 0.01 steps): it passes within the standard's tolerance
-         of the expected value, otherwise it fails. Placeholder ±0.12 D
+         than ±0.12 D, every reading is re-read at 0.01 steps): it passes
+         within the standard's tolerance of the expected value, otherwise it fails. Placeholder ±0.12 D
          for both; the standard's cylinder tolerance for low cylinders
          may be tighter, and power tolerances widen for strong lenses.
       2. A (QC only): the axis may differ by a tolerance that
@@ -715,8 +738,8 @@ costs an edged lens and hours of the 24; found at Pick it costs a scan.
    lens envelope"; in the build that text becomes "the SKU on the shelf or
    box label". **Decided (Chris, 2026-12-08): the technician scans the
    shelf or box label;** envelopes are not labelled at goods-in. The scan
-   proves the right bin, not the right envelope. For single-vision and
-   polarised sport lenses, the lensmeter panel at Pick (6.3.6) lets the
+   proves the right bin, not the right envelope. For single-vision,
+   polarised sport and readers lenses, the lensmeter panel at Pick (6.3.6) lets the
    technician catch a lens of the wrong power in the right bin; for the
    other types, it is first caught at QC. A lens of the wrong index or
    material but the right power reads the same on the lensmeter and is
@@ -990,9 +1013,9 @@ section 4 is this part. Lenses only; frames are not a medical device here.
          eye is in the tray when it is not in `reissue_eyes` and it has a
          latest issue row after the job's latest `SENT_TO_LAB`. This
          includes the eye a one-eye warranty remake keeps from the
-         returned glasses (**to confirm with Chris:** a one-eye warranty
-         remake always takes the glasses back; if not, the screen says
-         "issue a new L" and the pull is only recorded): that lens is
+         returned glasses (a one-eye warranty remake always takes the
+         glasses back; Klear never sends a customer a single lens, Chris
+         2026-12-08): that lens is
          going back to the customer, so a
          held lot stops it too. Outside-lab stages are not checked, but
          `SENT_TO_LAB` itself is blocked (item 2), so no job leaves for
@@ -1137,7 +1160,7 @@ section 4 is this part. Lenses only; frames are not a medical device here.
    `integration-contracts/production-usage-v2.md` (written in Operations
    PR A).
 8. **Who may hold and release a lot: Chris only** (2026-12-08), in
-   Operations. **Open with Chris:** the retention period (item 6.3).
+   Operations. **Open with Chris:** the retention period (6.7.6.3).
 
 ---
 
@@ -1262,7 +1285,12 @@ New:
 
 1. `lensSkuForEye`: a table test over the stocked list, plus-to-minus
    conversion (including axis wrap at 90 and 180), zero cylinder, `-0.00`,
-   0.25-step cylinder gets its own SKU, off-grid sphere, both indexes.
+   0.25-step cylinder gets its own SKU, off-grid sphere, both indexes;
+   `readers` adds each eye's ADD (no ADD counts as 0; off-grid ADD is a
+   fault), other types ignore ADD. `lensPowerForEye`: a readers packet's
+   computed prescription, card table and panel values equal sph + ADD.
+   `pdForEye`: a readers job's card and Edge screen show the same PD,
+   distance PD less the offset per eye; other types show the packet PD.
 2. Print flow, database tests:
    1. A paid order gets exactly one card, which survives the automatic
       hand-off attempt and a Retry (the row rewrites that do not change the
@@ -1372,8 +1400,15 @@ New:
 14. **Edger slots:** 500 (2.5.1). (2026-12-08)
 15. **Machines:** not here yet. The Edge workflow (including how
     progressives are marked), the LM-700 screen and settings, and the
-    edger's slot count are checked when they arrive, after the
-    build (2.5.1, 6.3.2.2, 6.3.6, 6.3.6.6). (2026-12-08)
+    edger's slot count are checked when they arrive, after the build
+    (2.5.1, 6.3.2.2, 6.3.6, 6.3.6.6). (2026-12-08)
+16. **Readers:** picked as a single-vision lens of sph + ADD, edged on
+    the near PD (2.2.4, 6.3.2.2.3, 6.3.6.1). (2026-12-08) The near-PD
+    amount, 1.5 mm per eye, is for Chris to confirm before build (2.2).
+17. **QC tolerances:** ISO 8980-1 at Pick, ISO 21987 at QC, values
+    copied from the standards before build (6.3.6.4). (2026-12-08)
+18. **One-eye warranty remake:** the glasses always come back; Klear
+    never sends a single lens (6.7.5.2.1). (2026-12-08)
 
 ---
 
