@@ -184,6 +184,63 @@ describe("buildLabJobPacket — happy path", () => {
     expect(decryptForLabHandoff).toHaveBeenCalledWith("rx_ORDER");
   });
 
+  // The storefront stamps the id (and signature) of the empty "pending"
+  // placeholder prescription on a send-later line: Website
+  // `prescription-view.tsx` → `to-medusa.ts`. The two tests above model that
+  // line with a null id, which is not what a real order carries.
+  it("send-later line carrying its placeholder id: uses the ORDER-level prescription once it lands", async () => {
+    const line = frameLine({
+      klear_prescription_id: "rx_STUB",
+      klear_prescription_sig: sig("rx_STUB"),
+      klear_prescription_status: "pending",
+    });
+    const { decryptForLabHandoff, container } = makeContainer({
+      order: order({
+        items: [line],
+        metadata: {
+          klear_prescription_id: "rx_ORDER",
+          klear_prescription_sig: sig("rx_ORDER"),
+          klear_prescription_status: "active",
+        },
+      }),
+      // The placeholder is `pending` in Supabase: the vault refuses it.
+      decryptImpl: async (id: string) => {
+        if (id === "rx_STUB") throw new Error("Prescription rx_STUB is pending — refusing to decrypt");
+        return RX;
+      },
+    });
+    const result = await buildLabJobPacket({
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      container: container as any,
+      orderId: "order_abc",
+    });
+    expect(result.outcome).toBe("ok");
+    expect(decryptForLabHandoff).toHaveBeenCalledTimes(1);
+    expect(decryptForLabHandoff).toHaveBeenCalledWith("rx_ORDER");
+  });
+
+  it("send-later line carrying its placeholder id, nothing submitted yet: pending_rx, never a decrypt", async () => {
+    const line = frameLine({
+      klear_prescription_id: "rx_STUB",
+      klear_prescription_sig: sig("rx_STUB"),
+      klear_prescription_status: "pending",
+    });
+    const { decryptForLabHandoff, container } = makeContainer({
+      order: order({ items: [line], metadata: { klear_prescription_status: "pending" } }),
+      decryptImpl: async () => {
+        throw new Error("Prescription rx_STUB is pending — refusing to decrypt");
+      },
+    });
+    const result = await buildLabJobPacket({
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      container: container as any,
+      orderId: "order_abc",
+    });
+    // `failed` here is the bug: the heal job sweeps `pending_rx` only.
+    expect(result.outcome).toBe("pending_rx");
+    expect(decryptForLabHandoff).not.toHaveBeenCalled();
+  });
+
   it("falls back to variant_sku when klear_sku is absent", async () => {
     const line = frameLine({ klear_sku: undefined });
     const { container } = makeContainer({

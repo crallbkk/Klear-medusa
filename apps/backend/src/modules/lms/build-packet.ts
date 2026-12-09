@@ -32,7 +32,9 @@ import { thaiAddressLevels } from "../../lib/thai-address";
  *     klear_line_id              correlates the frame + lens halves
  *     klear_sku                  frame SKU (frame line)
  *     klear_lens_config          { lens_type, index, coating_addons } | null
- *     klear_prescription_id      string | null   (Rx captured at checkout)
+ *     klear_prescription_id      string | null   (Rx captured at checkout; on a
+ *                                "pending" line it is the EMPTY send-later
+ *                                placeholder, never a prescription to cut from)
  *     klear_prescription_status  "active" | "pending"
  *
  *   ORDER-LEVEL metadata (send-later flow, Website PR #126):
@@ -41,7 +43,9 @@ import { thaiAddressLevels } from "../../lib/thai-address";
  *                                when the customer submits their Rx post-order
  *
  * Prescription resolution order:
- *   1. line-item klear_prescription_id, else
+ *   1. line-item klear_prescription_id, UNLESS the line is "pending" (its id
+ *      is the placeholder: decrypting it failed the job for good, even after
+ *      the customer sent the real prescription), else
  *   2. order-level klear_prescription_id (send-later Rx submitted post-order), else
  *   3. if any pending status → "pending_rx" (waiting, NOT broken), else
  *   4. Rx-requiring lens with no id → "failed".
@@ -223,9 +227,16 @@ export async function buildLabJobPacket(
   const lens_index = lensConfig?.index ?? null;
   const coating_addons = lensConfig?.coating_addons ?? [];
 
+  // A line marked "pending" (send-later) carries the id of the EMPTY
+  // placeholder prescription the storefront saves at checkout (status
+  // `pending`, no values). It is never the prescription to cut: the real one
+  // arrives later on the ORDER's metadata. Reading the placeholder made the
+  // job `failed` ("refusing to decrypt"), a state the heal sweep does not
+  // cover and a retry repeats, so a send-later order never reached the lab.
+  const linePending = lineMeta.klear_prescription_status === "pending";
   // `|| null` (not `??`): normalise empty-string ids to null so a blank
   // line-level id falls through to the order-level id instead of masking it.
-  const lineRxId = lineMeta.klear_prescription_id || null;
+  const lineRxId = linePending ? null : lineMeta.klear_prescription_id || null;
   const orderRxId = orderMeta.klear_prescription_id || null;
   const prescriptionId = lineRxId ?? orderRxId;
   // The signature must come from the SAME source as the id it signs.
