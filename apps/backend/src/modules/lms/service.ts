@@ -310,6 +310,8 @@ const QUEUE_COLUMNS = [
   "frame_product_id",
   "cut_question_pending",
   "event_seq",
+  // The board judges no packet that was removed (spec 2.3.5.3).
+  "rx_redacted_at",
   "created_at",
 ] as const;
 
@@ -2010,8 +2012,10 @@ class LmsModuleService extends MedusaService({
 
   /**
    * Spec 2.5.5.2b: of these jobs, those whose latest HOLD or RELEASE is a
-   * person's RELEASE with no RX_CHANGED recorded since. Ops released them
-   * knowingly; the system does not hold them again.
+   * person's RELEASE of a SYSTEM hold (the HOLD before it carried a kind),
+   * with no RX_CHANGED recorded since. Ops released them knowingly; the
+   * system does not hold them again. A person releasing their own hold
+   * ("customer called") does not count: the system still checks that job.
    */
   async jobsReleasedByAPerson(ids: string[]): Promise<Set<string>> {
     if (ids.length === 0) return new Set();
@@ -2025,6 +2029,9 @@ class LmsModuleService extends MedusaService({
             order by "lab_job_id", "seq" desc
          ) l
          where l."action" = 'RELEASE' and l."actor_type" = 'user'
+           and (select h."detail"->>'kind' from "production_event" h
+                 where h."lab_job_id" = l."lab_job_id" and h."action" = 'HOLD' and h."seq" < l."seq"
+                 order by h."seq" desc limit 1) is not null
            and not exists (
              select 1 from "production_event" e
               where e."lab_job_id" = l."lab_job_id" and e."action" = 'RX_CHANGED' and e."seq" > l."seq")`,

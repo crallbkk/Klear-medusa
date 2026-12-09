@@ -196,4 +196,9 @@ describe("nextStep", () => {
   it("leaves a system hold that still applies", () => {
     expect(nextStep(j({ on_hold: true, hold_kind: "frame_not_traced" }), "frame_not_traced", false)).toBeNull();
   });
+  it("still releases or swaps its own hold whatever a person did earlier", () => {
+    const held = j({ on_hold: true, hold_kind: "lens_not_stocked", event_seq: 7 });
+    expect(nextStep(held, null, true)).toMatchObject({ action: "RELEASE", detail: { kind: "lens_not_stocked", read_seq: 7 } });
+    expect(nextStep(held, "frame_not_traced", true)).toMatchObject({ action: "HOLD", detail: { kind: "frame_not_traced", read_seq: 7 } });
+  });
 });

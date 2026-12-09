@@ -1,7 +1,7 @@
 import type { MedusaRequest, MedusaResponse } from "@medusajs/framework";
 import { LMS_MODULE } from "../../../../../modules/lms/service";
 import type LmsModuleService from "../../../../../modules/lms/service";
-import { actorOf, jobFor, packetFor, sendProductionError } from "../../production-http";
+import { actorOf, errorKind, jobFor, packetFor, sendProductionError } from "../../production-http";
 import { traceSlotsOf } from "../../../../../modules/lms/readiness-read";
 
 /**
@@ -35,7 +35,16 @@ export async function POST(req: MedusaRequest, res: MedusaResponse): Promise<voi
       frame_product_id: string | null;
     }>;
     const productId = row?.frame_product_id ?? null;
-    const slot = productId ? ((await traceSlotsOf(req.scope, [productId])).get(productId) ?? null) : null;
+    // The view is already recorded; a failed product read shows no slot
+    // rather than hiding the packet.
+    let slot: number | null = null;
+    if (productId) {
+      try {
+        slot = (await traceSlotsOf(req.scope, [productId])).get(productId) ?? null;
+      } catch (err) {
+        console.error(`[admin/lab-jobs/packet] trace slot read failed for job ${id}: ${errorKind(err)}`);
+      }
+    }
     res.json({
       ...seen,
       packet: packetFor(req, id, { ...(seen.packet as unknown as Record<string, unknown>), edger_trace_slot: slot }),

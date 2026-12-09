@@ -569,6 +569,43 @@ describe("the packet is shown by one route only", () => {
     expect(res.json.mock.calls[0][0].counts).toEqual({ ready: 1, on_hold: 1, question: 2 });
     expect(res.json.mock.calls[0][0].truncated).toBe(false);
   });
+
+  it("puts unfit jobs at ready in the readiness columns, counts them for ops, and sends only the column (spec 2.4)", async () => {
+    const lms = {
+      listQueue: jest.fn().mockResolvedValue([
+        { id: "lens", status: "queued", stage: "ready", on_hold: false, cut_question_pending: false, frame_product_id: "prod_x" },
+        { id: "frame", status: "queued", stage: "ready", on_hold: false, cut_question_pending: false, frame_product_id: "prod_x" },
+        { id: "fine", stage: "printed", on_hold: false, cut_question_pending: false },
+      ]),
+      lensStockOfReadyJobs: jest.fn().mockResolvedValue(new Map([["lens", true], ["frame", false]])),
+    };
+    const res = makeRes();
+    await call(queue, makeReq(lms), res);
+    const body = res.json.mock.calls[0][0];
+    expect(Object.fromEntries(body.jobs.map((j: { id: string; column: string }) => [j.id, j.column]))).toEqual({
+      lens: "lens_not_stocked",
+      frame: "frame_not_traced",
+      fine: "printed",
+    });
+    expect(body.needs_ops).toBe(2);
+    for (const j of body.jobs) {
+      expect(j).not.toHaveProperty("lens_not_stocked");
+      expect(j).not.toHaveProperty("frame_traced");
+    }
+  });
+
+  it("still shows the board when the product read fails", async () => {
+    const lms = {
+      listQueue: jest.fn().mockResolvedValue([{ id: "a", stage: "ready", on_hold: false, cut_question_pending: false }]),
+      lensStockOfReadyJobs: jest.fn().mockRejectedValue(new Error("select sph from x")),
+    };
+    jest.spyOn(console, "error").mockImplementation(() => {});
+    const res = makeRes();
+    await call(queue, makeReq(lms), res);
+    expect(res.status).not.toHaveBeenCalled();
+    expect(res.json.mock.calls[0][0].counts).toEqual({ ready: 1 });
+    expect(reported()).not.toMatch(/sph/);
+  });
 });
 
 describe("every lab route declares a permission", () => {

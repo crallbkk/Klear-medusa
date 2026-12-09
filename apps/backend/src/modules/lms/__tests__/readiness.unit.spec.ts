@@ -28,6 +28,11 @@ describe("the provisional stocked list (spec 2.3.1)", () => {
 });
 
 describe("lensNotStocked (spec 2.3.2)", () => {
+  it("treats a lens type it cannot read as a data fault, and plano as needing no lens", () => {
+    expect(lensNotStocked({ lens_type: "mystery", lens_index: 1.56, prescription: {} })).toBe(true);
+    expect(lensNotStocked({ lens_type: "single_vision", lens_index: 1.56, prescription: "x" })).toBe(true);
+    expect(lensNotStocked({ lens_type: "non_prescription", lens_index: 1.56, prescription: null })).toBe(false);
+  });
   const rx = {
     sph_right: -2,
     sph_left: -2.25,

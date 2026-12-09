@@ -46,13 +46,14 @@ export function isStockedSku(sku: string): boolean {
 /**
  * Spec 2.3.2 and 2.4: does an eye of this packet need a lens Klear does
  * not stock (no SKU at all, a data fault, or a SKU off the list)? False
- * for a packet with no prescription to cut (plano), which needs no stock
- * lens.
+ * only for a non-prescription packet (plano), which needs no stock lens;
+ * a packet whose lens fields cannot be read at all is a data fault, so
+ * true.
  */
 export function lensNotStocked(packet: Record<string, unknown> | null | undefined): boolean {
   if (!packet) return false;
   const lens = lensFieldsOf(packet);
-  if (lens === null) return false;
+  if (lens === null) return packet.lens_type !== "non_prescription";
   return EYES.some((eye) => {
     const sku = lens[eye].sku;
     return sku === null || !isStockedSku(sku);

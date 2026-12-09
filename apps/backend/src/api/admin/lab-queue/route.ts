@@ -10,6 +10,8 @@ import {
   isOverdue,
 } from "../../../modules/lms/board";
 import { readinessOf } from "../../../modules/lms/readiness-read";
+import { captureException } from "../../../lib/observability/sentry";
+import { errorKind } from "../lab-jobs/production-http";
 
 /**
  * GET /admin/lab-queue: every job the lab still has work on, for the queue
@@ -28,7 +30,15 @@ export async function GET(req: MedusaRequest, res: MedusaResponse): Promise<void
   const listed = all.slice(0, QUEUE_LIMIT);
   // Whether each job at `ready` has a stocked lens and a traced frame
   // (spec 2.4, 2.5.2.2): yes or no only, never the SKU.
-  const ready = await readinessOf(req.scope, listed);
+  // If the product read fails, the board still shows: jobs at `ready`
+  // stay in "Ready" for now, and the failure is reported by kind only.
+  let ready: Awaited<ReturnType<typeof readinessOf>> = new Map();
+  try {
+    ready = await readinessOf(req.scope, listed);
+  } catch (err) {
+    console.error(`[admin/lab-queue] readiness failed: ${errorKind(err)}`);
+    captureException(new Error(`admin/lab-queue readiness failed: ${errorKind(err)}`), { tags: { route: "admin/lab-queue" } });
+  }
   const jobs = listed.map((job) => {
     const row = { ...job, ...(ready.get(job.id) ?? {}) };
     const { lens_not_stocked: _l, frame_traced: _f, ...shown } = row;

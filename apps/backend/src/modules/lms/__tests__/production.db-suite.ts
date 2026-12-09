@@ -649,7 +649,11 @@ export function productionSuite(service: LmsModuleService): void {
           const other = await readyJob("order_rp_b");
           await system(other, "HOLD", { reason: "lens not stocked", kind: "lens_not_stocked" });
           await system(other, "RELEASE", { kind: "lens_not_stocked" });
-          expect([...(await service.jobsReleasedByAPerson([jobId, other]))]).toEqual([jobId]);
+          // A person releasing their own hold does not stop the system checking.
+          const own = await readyJob("order_rp_c");
+          await act(own, "HOLD", { reason: "customer called" });
+          await act(own, "RELEASE");
+          expect([...(await service.jobsReleasedByAPerson([jobId, other, own]))]).toEqual([jobId]);
           await system(jobId, "RX_CHANGED", {});
           expect((await service.jobsReleasedByAPerson([jobId])).size).toBe(0);
           expect((await service.jobsReleasedByAPerson([])).size).toBe(0);
@@ -677,8 +681,9 @@ export function productionSuite(service: LmsModuleService): void {
 
         it("answers lens stock yes or no for jobs at ready with a usable packet only", async () => {
           const jobId = await readyJob("order_ls_a");
-          // The suite's packet has no prescription: nothing to cut, so stocked.
-          expect(await service.lensStockOfReadyJobs([jobId])).toEqual(new Map([[jobId, false]]));
+          // The suite's packet is single vision with no prescription, which a
+          // real build refuses: a data fault, so not stocked (spec 2.3.2).
+          expect(await service.lensStockOfReadyJobs([jobId])).toEqual(new Map([[jobId, true]]));
           await sql(`update lab_job set rx_redacted_at = now() where id = $1`, [jobId]);
           expect((await service.lensStockOfReadyJobs([jobId])).size).toBe(0);
         });

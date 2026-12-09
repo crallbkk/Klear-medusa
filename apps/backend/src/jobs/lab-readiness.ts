@@ -59,6 +59,8 @@ export default async function labReadinessJob(container: MedusaContainer): Promi
     } catch (err) {
       if (err instanceof ProductionError && (err.code === "conflict" || err.code === "not_allowed")) {
         // A person acted on the job at the same moment; look again next minute.
+        // not_allowed has no other cause today; say so if one appears.
+        if (err.code === "not_allowed") console.warn(`[lab-readiness] ${step.action} not allowed for job ${job.id}`);
         tally.skipped++;
         continue;
       }
