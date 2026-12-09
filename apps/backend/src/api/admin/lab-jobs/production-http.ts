@@ -297,6 +297,7 @@ const LAB_SEES_OF_PACKET = [
   "coating_addons",
   "prescription",
   "lens",
+  "edger_trace_slot",
   "submitted_at",
 ] as const;
 

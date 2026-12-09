@@ -33,11 +33,30 @@ function makeReq(lms: unknown, query: object = {}) {
     auth_context: { actor_id: "user_lab", actor_type: "user" },
     scope: {
       resolve: jest.fn((key: string) => {
-        if (key === LMS_MODULE) return lms;
+        if (key === LMS_MODULE) return withReadinessDefaults(lms);
+        // Query, for the frame's trace slot: no product has one here.
+        if (key === "query") {
+          return {
+            graph: jest.fn(async ({ filters }: { filters: { id: string[] } }) => ({
+              data: filters.id.includes("prod_slotted") ? [{ id: "prod_slotted", metadata: { edger_trace_slot: 12 } }] : [],
+            })),
+          };
+        }
         throw new Error(`unexpected resolve(${key})`);
       }),
     },
   };
+}
+
+/** The readiness reads the queue and packet routes make (spec 2.4, 2.5),
+ *  answered "nothing to say" unless a test gives its own. In place, so a
+ *  test's own mocks stay the ones it asserts on. */
+function withReadinessDefaults(lms: unknown): unknown {
+  if (!lms || typeof lms !== "object") return lms;
+  const l = lms as Record<string, unknown>;
+  l.lensStockOfReadyJobs ??= jest.fn().mockResolvedValue(new Map());
+  l.listLabJobs ??= jest.fn().mockResolvedValue([]);
+  return l;
 }
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const call = (handler: any, req: unknown, res: unknown) => handler(req as any, res as any);
@@ -507,7 +526,7 @@ describe("what a lab account is shown of a job", () => {
     // Named fields only: what the lab needs to make the glasses. Not the
     // customer's name, phone or address (spec 6.3.1.2).
     expect(seen.packet.customer).toBeUndefined();
-    expect(Object.keys(seen.packet).sort()).toEqual(["frame_sku", "job_ref", "prescription"]);
+    expect(Object.keys(seen.packet).sort()).toEqual(["edger_trace_slot", "frame_sku", "job_ref", "prescription"]);
   });
 
   it("gives lab and ops the lens each eye needs; only ops the customer (spec 6.3.1)", async () => {
@@ -541,6 +560,20 @@ describe("what a lab account is shown of a job", () => {
     const seenByOps = ops.json.mock.calls[0][0].packet;
     expect(seenByOps.lens.left.edge_pd).toBe(29.5);
     expect(seenByOps.customer).toEqual({ name: "A B" });
+  });
+
+  it("gives lab and ops the frame's edger trace slot, read from its product (spec 2.5.2.1)", async () => {
+    lms.viewPacket.mockResolvedValueOnce({ packet: PACKET, job: { id: ROW.id, stage: "printed" }, as_of: ROW.updated_at });
+    (lms as unknown as { listLabJobs: jest.Mock }).listLabJobs.mockResolvedValueOnce([{ frame_product_id: "prod_slotted" }]);
+    const lab = makeRes();
+    await call(packet, asLab({ idempotency_key: "screen-key-0006" }), lab);
+    expect(lab.json.mock.calls[0][0].packet.edger_trace_slot).toBe(12);
+
+    lms.viewPacket.mockResolvedValueOnce({ packet: PACKET, job: { id: ROW.id, stage: "printed" }, as_of: ROW.updated_at });
+    (lms as unknown as { listLabJobs: jest.Mock }).listLabJobs.mockResolvedValueOnce([{ frame_product_id: "prod_plain" }]);
+    const ops = makeRes();
+    await call(packet, asOps({ idempotency_key: "screen-key-0007" }), ops);
+    expect(ops.json.mock.calls[0][0].packet.edger_trace_slot).toBeNull();
   });
 
   it("gives ops the order, as before", async () => {

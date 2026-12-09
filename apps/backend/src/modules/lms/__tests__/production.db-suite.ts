@@ -655,6 +655,18 @@ export function productionSuite(service: LmsModuleService): void {
           expect((await service.jobsReleasedByAPerson([])).size).toBe(0);
         });
 
+        it("gives when each job was last held by the system, per kind", async () => {
+          const jobId = await readyJob("order_lh_a");
+          await system(jobId, "HOLD", { reason: "lens not stocked", kind: "lens_not_stocked" });
+          await system(jobId, "HOLD", { reason: "frame not traced", kind: "frame_not_traced" });
+          const person = await readyJob("order_lh_b");
+          await act(person, "HOLD", { reason: "customer called" });
+          const held = await service.latestSystemHolds([jobId, person]);
+          expect([...(held.get(jobId)?.keys() ?? [])].sort()).toEqual(["frame_not_traced", "lens_not_stocked"]);
+          expect(held.get(jobId)?.get("lens_not_stocked")).toBeInstanceOf(Date);
+          expect(held.has(person)).toBe(false);
+        });
+
         it("fills a missing frame product once and never overwrites it", async () => {
           const jobId = await readyJob("order_fp_a");
           expect(await service.fillFrameProductId(jobId, "prod_a")).toBe(true);

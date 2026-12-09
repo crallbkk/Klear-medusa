@@ -58,11 +58,24 @@ function makeReq(
         : { actor_id: opts.actor ?? "user_lab", actor_type: opts.actorType ?? "user" },
     scope: {
       resolve: jest.fn((key: string) => {
-        if (key === LMS_MODULE) return lms;
+        if (key === LMS_MODULE) return withReadinessDefaults(lms);
+        // Query, for the frame's trace slot: no product has one here.
+        if (key === "query") return { graph: jest.fn().mockResolvedValue({ data: [] }) };
         throw new Error(`unexpected resolve(${key})`);
       }),
     },
   };
+}
+
+/** The readiness reads the queue and packet routes make (spec 2.4, 2.5),
+ *  answered "nothing to say" unless a test gives its own. In place, so a
+ *  test's own mocks stay the ones it asserts on. */
+function withReadinessDefaults(lms: unknown): unknown {
+  if (!lms || typeof lms !== "object") return lms;
+  const l = lms as Record<string, unknown>;
+  l.lensStockOfReadyJobs ??= jest.fn().mockResolvedValue(new Map());
+  l.listLabJobs ??= jest.fn().mockResolvedValue([]);
+  return l;
 }
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const call = (handler: any, req: unknown, res: unknown) => handler(req as any, res as any);

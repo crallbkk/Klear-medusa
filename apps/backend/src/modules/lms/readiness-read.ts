@@ -9,6 +9,7 @@ import type { MedusaContainer } from "@medusajs/framework/types";
 import { LMS_MODULE } from "./service";
 import type LmsModuleService from "./service";
 import { edgerSlotCount, traceSlotOf, type Readiness } from "./readiness";
+import { boardColumn } from "./board";
 
 /** The edger trace slot of each product, or null for "no slot" (spec
  *  2.5.2.3). A product that no longer exists is absent from Query's answer
@@ -61,4 +62,42 @@ export async function readinessOf(
     out.set(j.id, { lens_not_stocked: notStocked, frame_traced: slot !== null });
   }
   return out;
+}
+
+/** One open alert for Klear Operations (spec 2.3.5.5). No prescription,
+ *  no SKU, no frame: the kind says what to fix. */
+export type LabAlert = {
+  order_id: string;
+  lab_job_id: string;
+  kind: "lens_not_stocked" | "frame_not_traced";
+  /** When the system held the job for this kind; when it never has (the
+   *  check failed before `lab-readiness` ran), when it reached `ready`. */
+  since: string | null;
+};
+
+const ALERT_COLUMNS = new Set(["lens_not_stocked", "frame_not_traced"]);
+
+/**
+ * The full current list of open lab alerts: every job the board puts in
+ * "Lens not stocked" or "Frame not traced", by the board's own rule, so
+ * the feed and the board never disagree. A cancelled job is not on the
+ * queue, so never here.
+ */
+export async function labAlerts(container: MedusaContainer): Promise<LabAlert[]> {
+  const lms = container.resolve(LMS_MODULE) as LmsModuleService;
+  const queue = await lms.listQueue();
+  const ready = await readinessOf(container, queue);
+  const open = queue
+    .map((job) => ({ job, column: boardColumn({ ...job, ...(ready.get(job.id) ?? {}) }) }))
+    .filter((x) => ALERT_COLUMNS.has(x.column) && x.job.stage !== "cancelled");
+  const held = await lms.latestSystemHolds(open.map((x) => x.job.id));
+  return open.map(({ job, column }) => {
+    const at = held.get(job.id)?.get(column) ?? job.stage_since ?? null;
+    return {
+      order_id: job.order_id,
+      lab_job_id: job.id,
+      kind: column as LabAlert["kind"],
+      since: at ? new Date(at).toISOString() : null,
+    };
+  });
 }

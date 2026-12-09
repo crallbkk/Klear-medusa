@@ -2034,6 +2034,34 @@ class LmsModuleService extends MedusaService({
     return new Set(rows.map((r) => r.lab_job_id));
   }
 
+  /**
+   * Spec 2.3.5.5: for each of these jobs, when its latest system HOLD of
+   * each kind was recorded (a swap counts: it records the new kind). The
+   * alert feed's "since". Kind and time only; no event detail leaves.
+   */
+  async latestSystemHolds(ids: string[]): Promise<Map<string, Map<string, Date>>> {
+    const out = new Map<string, Map<string, Date>>();
+    if (ids.length === 0) return out;
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const rows: Array<{ lab_job_id: string; kind: string; at: Date }> = await (this as any).baseRepository_.transaction(
+      async (em: Sql) =>
+        em.execute(
+          `select distinct on ("lab_job_id", "detail"->>'kind') "lab_job_id", "detail"->>'kind' as "kind", "created_at" as "at"
+             from "production_event"
+            where "lab_job_id" in (${ids.map(() => "?").join(", ")})
+              and "action" = 'HOLD' and "actor_type" = 'system' and "detail"->>'kind' is not null
+            order by "lab_job_id", "detail"->>'kind', "seq" desc`,
+          ids,
+        ),
+    );
+    for (const r of rows) {
+      const m = out.get(r.lab_job_id) ?? new Map<string, Date>();
+      m.set(r.kind, new Date(r.at));
+      out.set(r.lab_job_id, m);
+    }
+    return out;
+  }
+
   /** Spec 2.5.2: record the frame line's product on a job that has none
    *  yet (a job from before the column). Never overwrites one. */
   async fillFrameProductId(jobId: string, productId: string): Promise<boolean> {
