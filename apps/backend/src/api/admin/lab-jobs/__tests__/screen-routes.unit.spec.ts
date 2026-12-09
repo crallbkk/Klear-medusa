@@ -503,10 +503,44 @@ describe("what a lab account is shown of a job", () => {
     // The reference on the sheet is the job's own.
     expect(seen.packet.job_ref).toBe("lab-12345678");
     expect(seen.packet.prescription).toEqual({ sph_right: -2.25 });
-    expect(seen.packet.customer).toEqual({ name: "A B" });
     expect(seen.as_of).toEqual(ROW.updated_at);
-    // Named fields only: what the lab needs to make and box the glasses.
-    expect(Object.keys(seen.packet).sort()).toEqual(["customer", "frame_sku", "job_ref", "prescription"]);
+    // Named fields only: what the lab needs to make the glasses. Not the
+    // customer's name, phone or address (spec 6.3.1.2).
+    expect(seen.packet.customer).toBeUndefined();
+    expect(Object.keys(seen.packet).sort()).toEqual(["frame_sku", "job_ref", "prescription"]);
+  });
+
+  it("gives lab and ops the lens each eye needs; only ops the customer (spec 6.3.1)", async () => {
+    const readers = {
+      ...PACKET,
+      lens_type: "readers",
+      lens_index: 1.56,
+      prescription: {
+        sph_right: 0, sph_left: 0.25, cyl_right: 0, cyl_left: -0.25, axis_right: null, axis_left: 180,
+        add_right: 2, add_left: 2, pd_right: 31, pd_left: 31,
+      },
+    };
+    lms.viewPacket.mockResolvedValueOnce({ packet: readers, job: { id: ROW.id, stage: "printed" }, as_of: ROW.updated_at });
+    const lab = makeRes();
+    await call(packet, asLab({ idempotency_key: "screen-key-0004" }), lab);
+    const seenByLab = lab.json.mock.calls[0][0].packet;
+    expect(seenByLab.lens.right).toEqual({
+      sku: "LENS-SV-156-P200-M000",
+      sku_problem: null,
+      as_cut: { sph: 2, cyl: 0, axis: null },
+      power_problem: null,
+      edge_pd: 29.5,
+      pd_problem: null,
+    });
+    expect(seenByLab.lens.left.sku).toBe("LENS-SV-156-P225-M025");
+    expect(seenByLab.customer).toBeUndefined();
+
+    lms.viewPacket.mockResolvedValueOnce({ packet: readers, job: { id: ROW.id, stage: "printed" }, as_of: ROW.updated_at });
+    const ops = makeRes();
+    await call(packet, asOps({ idempotency_key: "screen-key-0005" }), ops);
+    const seenByOps = ops.json.mock.calls[0][0].packet;
+    expect(seenByOps.lens.left.edge_pd).toBe(29.5);
+    expect(seenByOps.customer).toEqual({ name: "A B" });
   });
 
   it("gives ops the order, as before", async () => {

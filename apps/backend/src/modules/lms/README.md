@@ -566,16 +566,18 @@ This is the gate the design sets before any lab login exists (10.10 items
       `LAB_SEES` in `production-http.ts`), the packet's reference becomes
       the job's own, and the report leaves the order out. The screens
       title a job "Job …" for a lab account and "Order …" for ops.
-   3. The packet a lab account is shown still holds the customer's name,
-      phone and delivery address beside the prescription: the lab needs
-      them, and every look is recorded.
+   3. The packet a lab account is shown no longer holds the customer's
+      name, phone or delivery address (Chris, 2026-12-05; LMS phase 1 spec
+      6.3.1.2). The bench never needs them: the parcel label comes from
+      Medusa at Pack. Ops accounts still see them.
    4. Not a job's `last_error` either. It is free text: older rows name
       the order in it, and a lab provider's rejection could echo the job's
       reference. The board's column already says "packet failed" or
       "waiting for prescription". The packet builder no longer writes an
       order id into a reason.
    5. The packet is cut down to named fields for a lab account (frame,
-      lens, coatings, prescription, customer, when it was built). A field
+      lens, coatings, prescription, the computed `lens` fields, when it was
+      built). A field
       added to the packet later is not shown to the lab until someone
       adds it to that list.
    6. **What ops types, the lab reads.** A hold reason, a note and a QC
