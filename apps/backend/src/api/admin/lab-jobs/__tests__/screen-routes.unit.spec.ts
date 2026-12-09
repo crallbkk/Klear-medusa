@@ -38,7 +38,10 @@ function makeReq(lms: unknown, query: object = {}) {
         if (key === "query") {
           return {
             graph: jest.fn(async ({ filters }: { filters: { id: string[] } }) => ({
-              data: filters.id.includes("prod_slotted") ? [{ id: "prod_slotted", metadata: { edger_trace_slot: 12 } }] : [],
+              data: (() => {
+                if (filters.id.includes("prod_broken")) throw new Error("select sph from product");
+                return filters.id.includes("prod_slotted") ? [{ id: "prod_slotted", metadata: { edger_trace_slot: 12 } }] : [];
+              })(),
             })),
           };
         }
@@ -574,6 +577,17 @@ describe("what a lab account is shown of a job", () => {
     const ops = makeRes();
     await call(packet, asOps({ idempotency_key: "screen-key-0007" }), ops);
     expect(ops.json.mock.calls[0][0].packet.edger_trace_slot).toBeNull();
+  });
+
+  it("still shows the packet, with no slot, when the product read fails", async () => {
+    lms.viewPacket.mockResolvedValueOnce({ packet: PACKET, job: { id: ROW.id, stage: "printed" }, as_of: ROW.updated_at });
+    (lms as unknown as { listLabJobs: jest.Mock }).listLabJobs.mockResolvedValueOnce([{ frame_product_id: "prod_broken" }]);
+    jest.spyOn(console, "error").mockImplementation(() => {});
+    const res = makeRes();
+    await call(packet, asLab({ idempotency_key: "screen-key-0008" }), res);
+    expect(res.status).not.toHaveBeenCalled();
+    expect(res.json.mock.calls[0][0].packet.edger_trace_slot).toBeNull();
+    expect(res.json.mock.calls[0][0].packet.prescription).toBeDefined();
   });
 
   it("gives ops the order, as before", async () => {

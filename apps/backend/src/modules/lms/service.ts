@@ -2029,7 +2029,11 @@ class LmsModuleService extends MedusaService({
             order by "lab_job_id", "seq" desc
          ) l
          where l."action" = 'RELEASE' and l."actor_type" = 'user'
-           and (select h."detail"->>'kind' from "production_event" h
+           -- Judged by the HOLD just before this RELEASE. If a person later
+           -- holds and releases for their own reason, the system checks the
+           -- job again (the safe side).
+           and (select case when h."actor_type" = 'system' then h."detail"->>'kind' end
+                  from "production_event" h
                  where h."lab_job_id" = l."lab_job_id" and h."action" = 'HOLD' and h."seq" < l."seq"
                  order by h."seq" desc limit 1) is not null
            and not exists (
