@@ -304,6 +304,7 @@ describe("production rules: what an action records", () => {
     expect(decide(job("ready"), "HOLD", { reason: "no stock" }).patch).toEqual({
       on_hold: true,
       hold_reason: "no stock",
+      hold_kind: null,
     });
     expect(() => decide(job("ready", { on_hold: true }), "HOLD", { reason: "x" })).toThrow();
     expect(() => decide(job("ready"), "RELEASE")).toThrow();
@@ -312,6 +313,55 @@ describe("production rules: what an action records", () => {
     expect(decide(job("printed", { on_hold: true }), "CANCELLED").patch).toMatchObject({
       on_hold: false,
       hold_reason: null,
+    });
+  });
+
+  describe("system holds (spec 2.3.5.2, 2.5.5)", () => {
+    const sysHold = (kind: string) => ({ reason: "lens not stocked", kind });
+
+    it("stores the kind of a system hold, and nothing for a person's", () => {
+      const e = decide(job("ready"), "HOLD", sysHold("lens_not_stocked"));
+      expect(e.patch).toEqual({ on_hold: true, hold_reason: "lens not stocked", hold_kind: "lens_not_stocked" });
+      expect(e.detail).toEqual({ reason: "lens not stocked", kind: "lens_not_stocked" });
+      expect(decide(job("ready"), "HOLD", { reason: "x" }).detail).toEqual({ reason: "x" });
+    });
+
+    it("refuses a kind it does not know", () => {
+      expect(() => decide(job("ready"), "HOLD", sysHold("bifocal"))).toThrow(/kind/);
+      expect(() => decide(job("ready", { on_hold: true, hold_kind: "lens_not_stocked" }), "RELEASE", { kind: 7 })).toThrow(/kind/);
+    });
+
+    it("swaps the kind of a system hold in one write, never through an unheld job", () => {
+      const held = job("ready", { on_hold: true, hold_kind: "lens_not_stocked" });
+      const e = decide(held, "HOLD", { reason: "frame not traced", kind: "frame_not_traced" });
+      expect(e.patch).toEqual({ hold_reason: "frame not traced", hold_kind: "frame_not_traced" });
+      expect(e.patch).not.toHaveProperty("on_hold");
+      expect(e.detail).toMatchObject({ kind: "frame_not_traced", swapped_from: "lens_not_stocked" });
+      // The same kind again is not a swap.
+      expect(() => decide(held, "HOLD", sysHold("lens_not_stocked"))).toThrow(/already on hold/);
+    });
+
+    it("never turns a person's hold into a system hold", () => {
+      const byPerson = job("ready", { on_hold: true, hold_kind: null });
+      expect(() => decide(byPerson, "HOLD", sysHold("lens_not_stocked"))).toThrow(/already on hold/);
+      // Nor lifts it with a system release.
+      expect(() => decide(byPerson, "RELEASE", { kind: "lens_not_stocked" })).toThrow(/not under that hold/);
+    });
+
+    it("releases a system hold only under its own kind; a person's release lifts any", () => {
+      const held = job("ready", { on_hold: true, hold_kind: "frame_not_traced" });
+      expect(() => decide(held, "RELEASE", { kind: "lens_not_stocked" })).toThrow(/not under that hold/);
+      expect(decide(held, "RELEASE", { kind: "frame_not_traced" }).patch).toEqual({
+        on_hold: false,
+        hold_reason: null,
+        hold_kind: null,
+      });
+      expect(decide(held, "RELEASE").patch).toEqual({ on_hold: false, hold_reason: null, hold_kind: null });
+    });
+
+    it("clears the kind when a held job is cancelled", () => {
+      const held = job("ready", { on_hold: true, hold_kind: "lens_not_stocked" });
+      expect(decide(held, "CANCELLED").patch).toMatchObject({ on_hold: false, hold_reason: null, hold_kind: null });
     });
   });
 });
@@ -377,7 +427,7 @@ describe("production rules: a job on hold", () => {
     ).not.toThrow();
     expect(() => decide(held, "FRAME_DAMAGED", { sku: "KLR-1", reason: "r" })).not.toThrow();
     expect(() => decide(held, "LAB_INVOICED", { invoiced_satang: 1 })).not.toThrow();
-    expect(decide(held, "RELEASE").patch).toEqual({ on_hold: false, hold_reason: null });
+    expect(decide(held, "RELEASE").patch).toEqual({ on_hold: false, hold_reason: null, hold_kind: null });
   });
 });
 

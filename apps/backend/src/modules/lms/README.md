@@ -371,16 +371,31 @@ so it will be a button.
 
 | Route | What it does | Permission |
 |---|---|---|
-| `GET /admin/lab-queue` | Jobs the lab still has work on, each with its board column and whether it is overdue, and a count per column | `lab_job:read` |
+| `GET /admin/lab-queue` | Jobs the lab still has work on, each with its board column and whether it is overdue, a count per column, and `needs_ops` (jobs in the exception columns) | `lab_job:read` |
 | `GET /admin/lab-reports?weeks=N` | Lenses used per week with spoilage and remake rates, and lenses per job against its remake count. Counts only, no SKU | `lab_job:read` |
 | `GET /admin/lab-jobs`, `GET /admin/lab-jobs/:id` | Jobs, as before, now WITHOUT the packet | `lab_job:read` |
 | `GET /admin/lab-jobs/:id/production` | A job's state, history and outside-lab quotes, the steps it offers now, and the outside labs already used | `lab_job:read` |
-| `POST /admin/lab-jobs/:id/packet` | Shows the packet (the prescription) and records who looked, before it is returned | `lab_job:read` |
+| `POST /admin/lab-jobs/:id/packet` | Shows the packet (the prescription) and records who looked, before it is returned. Adds the computed `lens` per eye and the frame's `edger_trace_slot` (null: none) | `lab_job:read` |
 | `POST /admin/lab-jobs/:id/actions` | Records one step the lab took | `lab_job:update` |
 | `POST /admin/lab-jobs/:id/ops-actions` | Hold and release; an outside lab's invoice; writing off a lab quote | `lab_job_ops:update` |
 | `POST /admin/lab-jobs/:id/rx-changed` | A changed prescription on a job in production | `lab_job_ops:update` |
 | `POST /admin/lab-jobs/:id/retry` | Rebuild a packet, as before | `lab_job_ops:update` |
 | `POST /admin/lab-jobs/:id/warranty-remake` | Fetch the prescription back into a labelled or delivered job's packet and start a remake | `lab_job_ops:update` |
+
+**Readiness holds** (spec PHASE-1-SPEC.md 2.3.5, 2.5). The scheduled job
+`src/jobs/lab-readiness.ts` runs every minute. A job at `ready` whose lens
+is not on the stocked list (`STOCKED_RANGES` in `readiness.ts`,
+provisional until the opening lens order) or whose frame product has no
+`edger_trace_slot` in its metadata is held by the system, with
+`lab_job.hold_kind` saying which (`lens_not_stocked`, then
+`frame_not_traced`). It swaps the kind in one write when the cause
+changes, and releases its own hold once the cause is gone; a person's
+hold is never touched, and a job a person released stays released until
+its prescription changes. Every system write names the `event_seq` it
+read (`detail.read_seq`), and the writer refuses it as `conflict` if the
+job changed since. A person cannot send `kind`. The board shows these
+jobs in "Lens not stocked" and "Frame not traced", and Klear Operations
+reads them from `GET /ops-feed/lab-alerts`.
 
 1. **The packet leaves through one route.** The list and the job routes used
    to return `packet_snapshot`, prescription included, to any admin user

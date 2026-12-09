@@ -3,11 +3,15 @@ import { LMS_MODULE, QUEUE_LIMIT } from "../../../modules/lms/service";
 import type LmsModuleService from "../../../modules/lms/service";
 import { jobFor } from "../lab-jobs/production-http";
 import {
+  NEEDS_OPS_COLUMNS,
   OVERDUE_AFTER_HOURS,
   OVERDUE_WAITING_HOURS,
   boardColumn,
   isOverdue,
 } from "../../../modules/lms/board";
+import { readinessOf } from "../../../modules/lms/readiness-read";
+import { captureException } from "../../../lib/observability/sentry";
+import { errorKind } from "../lab-jobs/production-http";
 
 /**
  * GET /admin/lab-queue: every job the lab still has work on, for the queue
@@ -23,11 +27,23 @@ export async function GET(req: MedusaRequest, res: MedusaResponse): Promise<void
   const lms = req.scope.resolve(LMS_MODULE) as LmsModuleService;
   const all = await lms.listQueue();
   const now = new Date();
-  const jobs = all.slice(0, QUEUE_LIMIT).map((job) => ({
-    ...job,
-    column: boardColumn(job),
-    overdue: isOverdue(job, now),
-  }));
+  const listed = all.slice(0, QUEUE_LIMIT);
+  // Whether each job at `ready` has a stocked lens and a traced frame
+  // (spec 2.4, 2.5.2.2): yes or no only, never the SKU.
+  // If the product read fails, the board still shows: jobs at `ready`
+  // stay in "Ready" for now, and the failure is reported by kind only.
+  let ready: Awaited<ReturnType<typeof readinessOf>> = new Map();
+  try {
+    ready = await readinessOf(req.scope, listed);
+  } catch (err) {
+    console.error(`[admin/lab-queue] readiness failed: ${errorKind(err)}`);
+    captureException(new Error(`admin/lab-queue readiness failed: ${errorKind(err)}`), { tags: { route: "admin/lab-queue" } });
+  }
+  const jobs = listed.map((job) => {
+    const row = { ...job, ...(ready.get(job.id) ?? {}) };
+    const { lens_not_stocked: _l, frame_traced: _f, ...shown } = row;
+    return { ...shown, column: boardColumn(row), overdue: isOverdue(row, now) };
+  });
   // Counted before a lab account's view is cut down.
   const shown = jobs.map((job) => jobFor(req, job));
   const counts: Record<string, number> = {};
@@ -36,6 +52,7 @@ export async function GET(req: MedusaRequest, res: MedusaResponse): Promise<void
     jobs: shown,
     counts,
     overdue: jobs.filter((j) => j.overdue).length,
+    needs_ops: jobs.filter((j) => NEEDS_OPS_COLUMNS.has(j.column)).length,
     overdue_after_hours: { ...OVERDUE_AFTER_HOURS, ...OVERDUE_WAITING_HOURS },
     truncated: all.length > QUEUE_LIMIT,
   });

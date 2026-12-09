@@ -13,6 +13,7 @@ repository, `integration-contracts/`: contract 1 (commerce feed), contract 2
 | `GET /ops-feed/orders?after=&limit=` | 1, orders | `KLEAR_OPS_FEED_SECRET` | nothing |
 | `GET /ops-feed/fulfillments?after=&limit=` | 1, fulfillments | `KLEAR_OPS_FEED_SECRET` | nothing |
 | `GET /ops-feed/lab-releases?after=&limit=` | 2 | `KLEAR_OPS_FEED_SECRET` | nothing |
+| `GET /ops-feed/lab-alerts` | lab alerts (to be written, see below) | `KLEAR_OPS_FEED_SECRET` | nothing |
 | `POST /ops-sync/frame-stock` | 5, part 1 (report-only) | `KLEAR_STOCK_SYNC_SECRET` | nothing |
 | `POST /ops-sync/lens-stock` | 5, part 2 | `KLEAR_LENS_SNAPSHOT_SECRET` | the lab's lens snapshot |
 
@@ -232,6 +233,20 @@ response { mode: "report_only",
 9. Not built, because they guard a write: the frame allowlist, the
    explained-change limit (receipt movements in the request are not read),
    the pause switch and the daily cap. They come with the writer mode.
+
+## Lab alerts (`GET /ops-feed/lab-alerts`)
+
+```
+response { alerts: [ { order_id, lab_job_id, kind, since } ] }
+```
+
+The lab's open alerts (spec `src/modules/lms/PHASE-1-SPEC.md` 2.3.5.5):
+`kind` is `lens_not_stocked` (Klear does not stock a lens the job needs)
+or `frame_not_traced` (the frame has no edger trace slot); `since` is when
+the system held the job for it, UTC. No cursor: each call returns the full
+current list, and an alert closes by dropping out of it. Takes no
+parameters. Never a prescription, a lens SKU or a frame. The integration
+contract and the Operations poller are not written yet.
 
 ## Lens snapshot (`POST /ops-sync/lens-stock`)
 

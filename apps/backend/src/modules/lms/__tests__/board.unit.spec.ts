@@ -305,3 +305,41 @@ describe("where a report starts", () => {
     expect(reportFrom(now, 500)).toBe(reportFrom(now, 52));
   });
 });
+
+describe("readiness columns (spec 2.3.5.3, 2.5.4)", () => {
+  const ready = (over: Record<string, unknown> = {}) => ({
+    stage: "ready",
+    status: "queued",
+    on_hold: false,
+    cut_question_pending: false,
+    ...over,
+  });
+
+  it("puts a job at ready whose check fails in its column, lens before frame", () => {
+    expect(boardColumn(ready({ lens_not_stocked: true, frame_traced: false }))).toBe("lens_not_stocked");
+    expect(boardColumn(ready({ lens_not_stocked: false, frame_traced: false }))).toBe("frame_not_traced");
+    expect(boardColumn(ready({ lens_not_stocked: false, frame_traced: true }))).toBe("ready");
+    // Not checked is not a fault.
+    expect(boardColumn(ready())).toBe("ready");
+  });
+
+  it("keeps a job under a system hold in its column, and a released one too", () => {
+    expect(boardColumn(ready({ on_hold: true, hold_kind: "lens_not_stocked" }))).toBe("lens_not_stocked");
+    expect(boardColumn(ready({ on_hold: true, hold_kind: "frame_not_traced", lens_not_stocked: false }))).toBe("frame_not_traced");
+    // Released by ops without a fix: still in the column.
+    expect(boardColumn(ready({ on_hold: false, hold_kind: null, lens_not_stocked: true }))).toBe("lens_not_stocked");
+    // A person's hold on a fit job is plain on hold.
+    expect(boardColumn(ready({ on_hold: true, hold_kind: null, lens_not_stocked: false, frame_traced: true }))).toBe("on_hold");
+  });
+
+  it("never judges a packet that has a problem, and puts the question and packet columns first", () => {
+    expect(boardColumn(ready({ status: "pending_rx", lens_not_stocked: true }))).toBe("waiting_rx");
+    expect(boardColumn(ready({ status: "failed", hold_kind: "lens_not_stocked", on_hold: true }))).toBe("packet_failed");
+    expect(boardColumn(ready({ rx_redacted_at: "2026-12-01", lens_not_stocked: true }))).toBe("ready");
+    expect(boardColumn(ready({ cut_question_pending: true, lens_not_stocked: true }))).toBe("question");
+  });
+
+  it("judges the readiness check only at ready", () => {
+    expect(boardColumn(ready({ stage: "printed", lens_not_stocked: true, frame_traced: false }))).toBe("printed");
+  });
+});

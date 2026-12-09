@@ -67,6 +67,15 @@ const LabJob = model.define("lab_job", {
   remake_count: model.number().default(0),
   on_hold: model.boolean().default(false),
   hold_reason: model.text().nullable(),
+  // Which system hold this is (`lens_not_stocked`, `frame_not_traced`),
+  // or null for a person's hold or no hold. Set only by a system HOLD;
+  // cleared with `on_hold` (spec PHASE-1-SPEC.md 2.3.5.2).
+  hold_kind: model.text().nullable(),
+  // The Medusa product of the order's frame line, recorded by the packet
+  // build (or filled by `lab-readiness` for older jobs). The edger trace
+  // slot is read from it, never stored here (spec 2.5.2). Not
+  // prescription data.
+  frame_product_id: model.text().nullable(),
   // A lens was issued and the job was then cancelled or its prescription
   // changed: someone must say whether the lens had been cut.
   cut_question_pending: model.boolean().default(false),

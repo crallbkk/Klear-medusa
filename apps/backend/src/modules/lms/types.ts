@@ -115,11 +115,14 @@ export interface LabJobSnapshot {
   submitted_at?: string;
 }
 
+// `frame_product_id`: the product of the order's frame line, once the
+// build has found it (absent when it stopped before that). Recorded on the
+// job for the edger trace slot (spec PHASE-1-SPEC.md 2.5.2).
 export type BuildPacketResult =
-  | { outcome: "ok"; packet: LabJobPacket }
+  | { outcome: "ok"; packet: LabJobPacket; frame_product_id?: string | null }
   | { outcome: "skip"; order_id: string; reason: string }
-  | { outcome: "pending_rx"; reason: string; snapshot: LabJobSnapshot }
-  | { outcome: "failed"; reason: string; snapshot: LabJobSnapshot };
+  | { outcome: "pending_rx"; reason: string; snapshot: LabJobSnapshot; frame_product_id?: string | null }
+  | { outcome: "failed"; reason: string; snapshot: LabJobSnapshot; frame_product_id?: string | null };
 
 export type LabJobStatus =
   | "queued"
