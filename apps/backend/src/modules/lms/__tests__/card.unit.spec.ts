@@ -1,6 +1,6 @@
-import { buildCard, dueLabel, MAX_PRINT_ATTEMPTS, packetHash, REOFFER_AFTER_MS } from "../card";
+import { buildCard, dueLabel, MAX_CARD_SENDS, MAX_PRINT_ATTEMPTS, packetHash, REOFFER_AFTER_MS, REPRINT_STAGES } from "../card";
 import { dueNow, heldBack, settles, staleReason } from "../print-queue";
-import { MAX_PRINT_ATTEMPTS_SQL, REOFFER_AFTER_MS_SQL, type OpenCardRow } from "../service";
+import { MAX_CARD_SENDS_SQL, MAX_PRINT_ATTEMPTS_SQL, REOFFER_AFTER_MS_SQL, REPRINT_STAGES_SQL, type OpenCardRow } from "../service";
 
 const RX = {
   sph_right: -2,
@@ -89,6 +89,7 @@ const open = (over: Partial<OpenCardRow>): OpenCardRow => ({
   status: "waiting",
   packet_hash: packetHash(PACKET),
   attempts: 0,
+  sends: 0,
   fetched_at: null,
   on_paper: false,
   created_at: new Date("2026-12-10T00:00:00Z"),
@@ -136,12 +137,22 @@ describe("which card is sent (spec 4.5)", () => {
     expect(staleReason(open({ kind: "warranty_remake", stage: "printed" }))).toBeNull();
   });
 
+  it("never sends a reprint or warranty card once the job is packed", () => {
+    for (const stage of ["packed", "labelled", "delivered"]) {
+      expect(staleReason(open({ kind: "reprint", stage, status: "fetched" }))).toBe("job left production");
+      expect(staleReason(open({ kind: "warranty_remake", stage }))).toBe("job left production");
+    }
+    expect(staleReason(open({ kind: "reprint", stage: "qc_passed" }))).toBeNull();
+  });
+
   it("closes a sent card as printed when its job moved on, and voids every other stale card", () => {
     expect(settles({ status: "fetched", on_paper: true }, "job left ready")).toBe(true);
     // Claimed but never sent (its print could not be recorded): not in any tray.
     expect(settles({ status: "fetched", on_paper: false }, "job left ready")).toBe(false);
     expect(settles({ status: "waiting", on_paper: false }, "job left ready")).toBe(false);
     expect(settles({ status: "failed", on_paper: false }, "job left ready")).toBe(false);
+    // A re-offer failed, but the first send may have printed: still in the tray.
+    expect(settles({ status: "failed", on_paper: true }, "job left ready")).toBe(true);
     expect(settles({ status: "fetched", on_paper: true }, "packet changed")).toBe(false);
     expect(settles({ status: "fetched", on_paper: true }, "job cancelled")).toBe(false);
   });
@@ -154,12 +165,15 @@ describe("which card is sent (spec 4.5)", () => {
 
   it("sends a waiting card, re-offers a fetched one after 2 minutes, and a failed one up to 5 times", () => {
     const now = new Date("2026-12-10T00:10:00Z");
-    expect(dueNow({ status: "waiting", fetched_at: null, attempts: 0 }, now)).toBe(true);
-    expect(dueNow({ status: "fetched", fetched_at: new Date("2026-12-10T00:09:00Z"), attempts: 0 }, now)).toBe(false);
-    expect(dueNow({ status: "fetched", fetched_at: new Date("2026-12-10T00:08:00Z"), attempts: 0 }, now)).toBe(true);
-    expect(dueNow({ status: "failed", fetched_at: now, attempts: 4 }, now)).toBe(true);
-    expect(dueNow({ status: "failed", fetched_at: now, attempts: 5 }, now)).toBe(false);
-    expect(dueNow({ status: "done", fetched_at: now, attempts: 0 }, now)).toBe(false);
+    const c = { sends: 0 };
+    expect(dueNow({ ...c, status: "waiting", fetched_at: null, attempts: 0 }, now)).toBe(true);
+    expect(dueNow({ ...c, status: "fetched", fetched_at: new Date("2026-12-10T00:09:00Z"), attempts: 0 }, now)).toBe(false);
+    expect(dueNow({ ...c, status: "fetched", fetched_at: new Date("2026-12-10T00:08:00Z"), attempts: 0 }, now)).toBe(true);
+    expect(dueNow({ ...c, status: "failed", fetched_at: now, attempts: 4 }, now)).toBe(true);
+    expect(dueNow({ ...c, status: "failed", fetched_at: now, attempts: 5 }, now)).toBe(false);
+    expect(dueNow({ ...c, status: "done", fetched_at: now, attempts: 0 }, now)).toBe(false);
+    // Sent 10 times (the printer kept timing out): waits for a person.
+    expect(dueNow({ status: "failed", fetched_at: now, attempts: 0, sends: MAX_CARD_SENDS }, now)).toBe(false);
   });
 });
 
@@ -167,5 +181,7 @@ describe("the limits the SQL repeats", () => {
   it("match the rules' own", () => {
     expect(MAX_PRINT_ATTEMPTS_SQL).toBe(MAX_PRINT_ATTEMPTS);
     expect(REOFFER_AFTER_MS_SQL).toBe(REOFFER_AFTER_MS);
+    expect(MAX_CARD_SENDS_SQL).toBe(MAX_CARD_SENDS);
+    expect(REPRINT_STAGES_SQL).toBe(`(${[...REPRINT_STAGES].map((s) => `'${s}'`).join(", ")})`);
   });
 });

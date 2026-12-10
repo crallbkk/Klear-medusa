@@ -13,9 +13,11 @@ import {
   AGENT_OFFLINE_AFTER_MS,
   buildCard,
   CARDS_PER_POLL,
+  MAX_CARD_SENDS,
   MAX_PRINT_ATTEMPTS,
   packetHash,
   REOFFER_AFTER_MS,
+  REPRINT_STAGES,
   type Card,
   type PrintKind,
 } from "./card";
@@ -56,8 +58,9 @@ export function staleReason(card: OpenCardRow): string | null {
   if (card.status === "done") return null;
   // An auto or replacement card is for a job at `ready`; one that left it
   // with no card (moved on by hand) must not print. Warranty remakes and
-  // reprints are printed at their own stages.
+  // reprints are printed up to QC; after Pack a card is never printed.
   if ((card.kind === "auto" || card.kind === "replacement") && card.stage !== "ready") return "job left ready";
+  if (!REPRINT_STAGES.has(card.stage ?? "")) return "job left production";
   return null;
 }
 
@@ -67,7 +70,8 @@ export function staleReason(card: OpenCardRow): string | null {
  * printed, not voided (voiding would ask for it to be shredded).
  */
 export function settles(card: Pick<OpenCardRow, "status" | "on_paper">, reason: string | null): boolean {
-  return reason === "job left ready" && card.status === "fetched" && card.on_paper;
+  // Failed with on_paper: an earlier send may have printed (its done lost).
+  return reason === "job left ready" && (card.status === "fetched" || card.status === "failed") && card.on_paper;
 }
 
 /** Held back, not voided: prints after release (spec 4.5.2), or once the
@@ -81,7 +85,8 @@ export function heldBack(card: Pick<OpenCardRow, "on_hold" | "cut_question_pendi
 }
 
 /** Due to go out on this poll (spec 4.5.5, 4.7). */
-export function dueNow(card: Pick<OpenCardRow, "status" | "fetched_at" | "attempts">, now: Date): boolean {
+export function dueNow(card: Pick<OpenCardRow, "status" | "fetched_at" | "attempts" | "sends">, now: Date): boolean {
+  if (card.sends >= MAX_CARD_SENDS) return false;
   if (card.status === "waiting") return true;
   if (card.status === "fetched") {
     return card.fetched_at !== null && now.getTime() - new Date(card.fetched_at).getTime() >= REOFFER_AFTER_MS;
@@ -137,6 +142,20 @@ export async function ensureCards(container: MedusaContainer): Promise<number> {
 }
 
 /**
+ * Close the cards that must never print: settle the ones in the tray of a
+ * job moved on by hand, void the rest. Run on every poll and every minute
+ * by the readiness job, so the board learns of a card to shred or replace
+ * while the printer is down and the agent is not polling.
+ */
+export async function sweepCards(lms: LmsModuleService, now: Date): Promise<void> {
+  const stale = (await lms.openCards())
+    .map((c) => ({ c, reason: staleReason(c) }))
+    .filter((s) => s.reason !== null);
+  await lms.settleCards(stale.filter((s) => settles(s.c, s.reason)).map((s) => s.c.id), now);
+  await lms.voidCards(stale.filter((s) => !settles(s.c, s.reason)).map((s) => s.c.id), now);
+}
+
+/**
  * One poll of the print agent (spec 4.5.4): record the poll, void stale
  * cards, queue new ones, then send up to 20, each recorded as
  * PACKET_PRINTED by the print agent BEFORE its content leaves (4.6).
@@ -147,12 +166,7 @@ export async function pendingCards(
 ): Promise<Array<{ print_id: string; card: Card }>> {
   const lms = container.resolve(LMS_MODULE) as LmsModuleService;
   await lms.recordPrintAgentPoll(now);
-
-  const open = await lms.openCards();
-  const stale = open.map((c) => ({ c, reason: staleReason(c) })).filter((s) => s.reason !== null);
-  await lms.settleCards(stale.filter((s) => settles(s.c, s.reason)).map((s) => s.c.id));
-  await lms.voidCards(stale.filter((s) => !settles(s.c, s.reason)).map((s) => s.c.id));
-
+  await sweepCards(lms, now);
   await ensureCards(container);
 
   const ready = (await lms.openCards())

@@ -36,6 +36,11 @@ export const REPRINT_STAGES: ReadonlySet<string> = new Set([
 
 /** Times a failed card is offered again before it waits for a person (4.5.5). */
 export const MAX_PRINT_ATTEMPTS = 5;
+/** Sends of one card, whatever the agent said of them: a printer that
+ *  takes a card and then times out may have printed it, so a card is not
+ *  sent more often than this (it then waits for a person, as "Card not
+ *  printed"). */
+export const MAX_CARD_SENDS = 10;
 /** A fetched card not confirmed within this is offered again (4.7). */
 export const REOFFER_AFTER_MS = 2 * 60_000;
 /** A printable job with no confirmed card for this long is "Card not printed" (4.7.1). */

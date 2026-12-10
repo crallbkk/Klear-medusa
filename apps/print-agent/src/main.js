@@ -57,6 +57,9 @@ export function isDevicePath(p, stat = (q) => fs.statSync(q)) {
   if (!p.startsWith("/")) return false;
   const norm = path.posix.normalize(p);
   if (!norm.startsWith("/dev/") || norm.startsWith("/dev/shm/")) return false;
+  // Character devices that swallow or invent data: every card would be
+  // reported printed while nothing prints.
+  if (/^\/dev\/(null|zero|full|u?random|tty|console|stdout|stderr|fd\/.*)$/.test(norm)) return false;
   let st;
   try {
     st = stat(norm);
@@ -138,9 +141,12 @@ export function createAgent({ api, printer, log, now = Date.now }) {
 
     // Cards taken but not printed are reported failed, so none is left
     // counted as on paper (spec 4.5.5): stopping, or the printer failing.
+    // One printed already in this run (its done lost) is confirmed instead.
     const giveBack = async (from, code) => {
       for (const rest of items.slice(from)) {
-        if (typeof rest?.print_id === "string" && rest.print_id) await report(rest.print_id, "failed", code);
+        const rid = typeof rest?.print_id === "string" ? rest.print_id : "";
+        if (!rid) continue;
+        await (printed.has(rid) ? report(rid, "done") : report(rid, "failed", code));
       }
     };
 
@@ -157,10 +163,11 @@ export function createAgent({ api, printer, log, now = Date.now }) {
         continue;
       }
 
-      // Printed already in this run and offered again within 2 minutes: the
-      // earlier `done` must not have landed. Confirm again, do not reprint.
-      const at = printed.get(id);
-      if (at !== undefined && now() - at < REOFFER_MS) {
+      // Printed already in this run (remembered for 20 minutes) and offered
+      // again: the earlier `done` must not have landed. Confirm again, do
+      // not reprint. The backend re-offers only after 2 minutes, so a
+      // shorter memory would never catch it.
+      if (printed.has(id)) {
         counts.skipped += 1;
         log("duplicate_skipped", { print_id: id });
         await report(id, "done");

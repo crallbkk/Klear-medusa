@@ -6,7 +6,7 @@ import os from "node:os";
 import path from "node:path";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { createApi } from "../src/api.js";
-import { createPrinter } from "../src/printer.js";
+import { createPrinter, PrinterError } from "../src/printer.js";
 import { createAgent, isDevicePath, loadConfig } from "../src/main.js";
 import { sampleCard } from "./fixtures.js";
 
@@ -119,7 +119,7 @@ test("prints each pending card to the file printer and calls done", async () => 
   }
 });
 
-test("re-offered after 2 minutes: prints again", async () => {
+test("re-offered after 2 minutes: confirmed again, not reprinted; after 20 minutes it prints again", async () => {
   const be = await fakeBackend();
   try {
     const file = path.join(dir, "reoffer.zpl");
@@ -133,6 +133,11 @@ test("re-offered after 2 minutes: prints again", async () => {
     be.state.pending = [{ print_id: "lprint_9", card: sampleCard() }];
     await agent.runOnce();
     clock += 2 * 60 * 1000 + 1;
+    const again = await agent.runOnce();
+    assert.equal(again.printed, 0);
+    assert.equal(again.skipped, 1);
+    assert.equal((await readFile(file, "utf8")).match(/\^XA/g).length, 1);
+    clock += 20 * 60 * 1000 + 1;
     const r = await agent.runOnce();
     assert.equal(r.printed, 1);
     assert.equal((await readFile(file, "utf8")).match(/\^XA/g).length, 2);
@@ -336,5 +341,38 @@ test("a device path must really be under /dev, not /dev/shm, and a character dev
   assert.equal(isDevicePath("/dev/../tmp/x", missing), false);
   assert.equal(isDevicePath("/dev/shm/cards.zpl", missing), false);
   assert.equal(isDevicePath("C:/x", missing), false);
+  for (const p of ["/dev/null", "/dev/zero", "/dev/full", "/dev/random", "/dev/urandom", "/dev/tty", "/dev/stdout", "/dev/fd/1"]) {
+    assert.equal(isDevicePath(p, chr), false, p);
+  }
   assert.equal(isDevicePath("./cards.zpl", missing), false);
+});
+
+test("a card printed earlier in this run and given back after a printer fault is confirmed, not failed", async () => {
+  const be = await fakeBackend();
+  try {
+    let fail = false;
+    const printer = {
+      kind: "fake",
+      checkReady: async () => {},
+      send: async () => {
+        if (fail) throw new PrinterError("paper_out", "test");
+      },
+    };
+    let clock = 1_000_000;
+    const agent = createAgent({ api: createApi({ baseUrl: be.state.url, secret: SECRET }), printer, log: () => {}, now: () => clock });
+    be.state.pending = [{ print_id: "lprint_old", card: sampleCard() }];
+    await agent.runOnce();
+    fail = true;
+    clock += 3 * 60 * 1000;
+    be.state.calls.length = 0;
+    be.state.pending = [
+      { print_id: "lprint_new", card: sampleCard() },
+      { print_id: "lprint_old", card: sampleCard() },
+    ];
+    await agent.runOnce();
+    const posts = be.state.calls.filter((c) => c.method === "POST").map((c) => c.url);
+    assert.deepEqual(posts, ["/lab-print/lprint_new/failed", "/lab-print/lprint_old/done"]);
+  } finally {
+    await be.close();
+  }
 });

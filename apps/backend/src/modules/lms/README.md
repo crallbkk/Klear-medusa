@@ -410,7 +410,11 @@ holds its cards back (never voids them), so a Retry of the same packet
 keeps its card; a card is voided when the stored packet differs, the
 prescription is blanked, or the job is cancelled. Only failures with code
 `other` count toward the 5 attempts: a printer offline or out of paper is
-not the card's fault. A claim checks, in the same statement, that the job
+not the card's fault. No card is sent more than 10 times in all. Stale
+cards are swept on every poll and every minute by the readiness job, so
+the board learns of a card to shred or replace while the printer is down.
+A reprint or warranty card is never sent once the job is packed. A
+CARD_DESTROYED after a card was last sent clears its shred or replace. A claim checks, in the same statement, that the job
 row is as the poll read it (`updated_at`). A new card closes the job's
 failed ones; a printed card closes older failed ones. A
 sent card whose job a person moved on from `ready` is closed as printed,
