@@ -1,0 +1,158 @@
+// Send ZPL to the printer: raw TCP (port 9100) or a device/file path.
+import net from "node:net";
+import { promises as fs } from "node:fs";
+
+/** A printer failure carrying one of the backend's codes. */
+export class PrinterError extends Error {
+  /** @param {"paper_out"|"offline"|"other"} code */
+  constructor(code, kind) {
+    super(`printer ${code} (${kind})`);
+    this.name = "PrinterError";
+    this.code = code;
+    this.kind = kind; // short error kind for logs, e.g. ECONNREFUSED
+  }
+}
+
+const OFFLINE_NET = new Set([
+  "ECONNREFUSED",
+  "ECONNRESET",
+  "ETIMEDOUT",
+  "EHOSTUNREACH",
+  "EHOSTDOWN",
+  "ENETUNREACH",
+  "ENETDOWN",
+  "ENOTFOUND",
+  "EAI_AGAIN",
+  "EPIPE",
+]);
+const OFFLINE_FILE = new Set(["ENOENT", "ENODEV", "ENXIO", "EIO", "EBUSY", "EAGAIN", "ETIMEDOUT"]);
+
+/**
+ * Parse PRINTER: `tcp://host:9100` or `file:/dev/usb/lp0`
+ * (`file:///dev/usb/lp0`, `file:C:/out/cards.zpl` also accepted).
+ */
+export function parsePrinter(spec) {
+  if (typeof spec !== "string" || !spec) throw new Error("PRINTER is not set");
+  if (spec.startsWith("tcp://")) {
+    const url = new URL(spec);
+    const port = url.port ? Number(url.port) : 9100;
+    if (!url.hostname || !Number.isInteger(port) || port < 1 || port > 65535) {
+      throw new Error("PRINTER tcp address is not valid");
+    }
+    return { kind: "tcp", host: url.hostname.replace(/^\[|\]$/g, ""), port };
+  }
+  if (spec.startsWith("file:")) {
+    let path = spec.slice("file:".length);
+    if (path.startsWith("//")) path = path.slice(2);
+    if (/^\/[A-Za-z]:[\\/]/.test(path)) path = path.slice(1); // file:///C:/...
+    if (!path) throw new Error("PRINTER file path is empty");
+    return { kind: "file", path };
+  }
+  throw new Error("PRINTER must start with tcp:// or file:");
+}
+
+function classifyNet(err) {
+  const kind = err?.code || "unknown";
+  return new PrinterError(OFFLINE_NET.has(kind) ? "offline" : "other", kind);
+}
+
+function sendTcp({ host, port }, data, timeoutMs) {
+  return new Promise((resolve, reject) => {
+    let settled = false;
+    const socket = net.connect({ host, port });
+    const finish = (err) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      socket.destroy();
+      err ? reject(err) : resolve();
+    };
+    const timer = setTimeout(() => finish(new PrinterError("offline", "timeout")), timeoutMs);
+    socket.on("error", (err) => finish(classifyNet(err)));
+    socket.on("connect", () => {
+      socket.end(data, () => finish());
+    });
+  });
+}
+
+/**
+ * Ask a Zebra-compatible printer for its host status (~HS). Returns
+ * { paperOut, paused } or null when the printer does not answer in time
+ * (non-Zebra printers do not; that is not an error). Connection failures
+ * throw a PrinterError (offline).
+ */
+function queryTcpStatus({ host, port }, timeoutMs) {
+  return new Promise((resolve, reject) => {
+    let settled = false;
+    let buf = "";
+    const socket = net.connect({ host, port });
+    const finish = (err, value) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      socket.destroy();
+      err ? reject(err) : resolve(value);
+    };
+    const timer = setTimeout(() => finish(null, null), timeoutMs);
+    socket.on("error", (err) => finish(classifyNet(err)));
+    socket.on("connect", () => socket.write("~HS"));
+    socket.on("data", (chunk) => {
+      buf += chunk.toString("latin1");
+      const m = buf.match(/\x02([^\x03]*)\x03/);
+      if (!m) return;
+      // String 1: aaa,b,c,... b = paper out flag, c = pause flag.
+      const fields = m[1].split(",");
+      finish(null, { paperOut: fields[1] === "1", paused: fields[2] === "1" });
+    });
+  });
+}
+
+function withTimeout(promise, ms, onTimeout) {
+  let timer;
+  return Promise.race([
+    promise,
+    new Promise((_, reject) => {
+      timer = setTimeout(() => reject(onTimeout()), ms);
+    }),
+  ]).finally(() => clearTimeout(timer));
+}
+
+/**
+ * @param {string} spec PRINTER env value
+ * @param {{ timeoutMs?: number, statusTimeoutMs?: number }} [opts]
+ */
+export function createPrinter(spec, opts = {}) {
+  const target = parsePrinter(spec);
+  const timeoutMs = opts.timeoutMs ?? 15000;
+  const statusTimeoutMs = opts.statusTimeoutMs ?? 1500;
+
+  return {
+    kind: target.kind,
+
+    /** Throws PrinterError if the printer is known not to be ready. */
+    async checkReady() {
+      if (target.kind !== "tcp") return;
+      const status = await queryTcpStatus(target, statusTimeoutMs);
+      if (status?.paperOut) throw new PrinterError("paper_out", "paper_out");
+    },
+
+    /** Send one label. Resolves once the bytes are handed to the printer. */
+    async send(zpl) {
+      const data = Buffer.from(zpl, "utf8");
+      if (target.kind === "tcp") return sendTcp(target, data, timeoutMs);
+      try {
+        // Append, so a plain file used for testing keeps every card; a
+        // device node ignores the flag.
+        await withTimeout(
+          fs.writeFile(target.path, data, { flag: "a" }),
+          timeoutMs,
+          () => new PrinterError("offline", "timeout"),
+        );
+      } catch (err) {
+        if (err instanceof PrinterError) throw err;
+        const kind = err?.code || "unknown";
+        throw new PrinterError(OFFLINE_FILE.has(kind) ? "offline" : "other", kind);
+      }
+    },
+  };
+}

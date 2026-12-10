@@ -8,6 +8,7 @@ import { GET as list } from "../route";
 import { GET as job } from "../[id]/route";
 import { POST as actions } from "../[id]/actions/route";
 import { POST as packet } from "../[id]/packet/route";
+import { POST as reprint } from "../[id]/reprint/route";
 import { POST as warrantyRemake } from "../[id]/warranty-remake/route";
 import { startWarrantyRemake } from "../../../../modules/lms/rebuild";
 import { ProductionError } from "../../../../modules/lms/production";
@@ -59,6 +60,11 @@ function withReadinessDefaults(lms: unknown): unknown {
   const l = lms as Record<string, unknown>;
   l.lensStockOfReadyJobs ??= jest.fn().mockResolvedValue(new Map());
   l.listLabJobs ??= jest.fn().mockResolvedValue([]);
+  // The card reads of the queue route (spec 3.3, 4.7): no cards.
+  l.cancelledJobsWithCardToShred ??= jest.fn().mockResolvedValue([]);
+  l.cardFlagsOf ??= jest.fn().mockResolvedValue(new Map());
+  l.printAgentLastPoll ??= jest.fn().mockResolvedValue(null);
+  l.queueCard ??= jest.fn().mockResolvedValue("labprint_1");
   return l;
 }
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -488,6 +494,7 @@ describe("what a lab account is shown of a job", () => {
     ["actions", actions, { action: "NOTE", idempotency_key: "screen-key-0001", detail: { text: "t" } }],
     ["packet", packet, { idempotency_key: "screen-key-0002" }],
     ["reports", reports, {}],
+    ["reprint", reprint, { reason: "lost" }],
   ];
 
   it("never includes the order's id, on any route a lab account can call", async () => {
@@ -592,6 +599,8 @@ describe("what a lab account is shown of a job", () => {
 
   it("gives ops the order, as before", async () => {
     for (const [name, handler, body] of everyLabRoute) {
+      // Answers only whether a card was queued: no job at all.
+      if (name === "reprint") continue;
       const res = makeRes();
       await call(handler, asOps(body), res);
       expect([name, JSON.stringify(res.json.mock.calls)]).toEqual([

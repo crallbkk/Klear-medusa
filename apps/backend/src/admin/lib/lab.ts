@@ -108,6 +108,9 @@ const STAGE_LABEL: Record<string, string> = {
   waiting_rx: "Waiting for prescription",
   lens_not_stocked: "Lens not stocked",
   frame_not_traced: "Frame not traced",
+  pull_and_shred: "Pull and shred card",
+  replace_card: "Replace card",
+  card_not_printed: "Card not printed",
   on_hold: "On hold",
   none: "Not in production",
 };
@@ -120,6 +123,9 @@ export const BOARD_COLUMNS = [
   "waiting_rx",
   "lens_not_stocked",
   "frame_not_traced",
+  "pull_and_shred",
+  "replace_card",
+  "card_not_printed",
   "on_hold",
   "ready",
   "printed",
@@ -170,6 +176,8 @@ export const ACTION_LABEL: Record<string, string> = {
   CANCELLED: "Cancelled",
   PACKET_VIEWED: "Packet viewed",
   PACKET_PRINTED: "Packet printed",
+  // A button only when the board says a card needs shredding (spec 3.3).
+  CARD_DESTROYED: "Card shredded",
 };
 
 export function actionLabel(action: string): string {

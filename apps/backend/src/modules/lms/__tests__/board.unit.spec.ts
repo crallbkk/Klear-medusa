@@ -107,7 +107,9 @@ describe("the buttons a job offers", () => {
         const person =
           !SYSTEM_ONLY_ACTIONS.has(action) &&
           action !== "PACKET_VIEWED" &&
-          action !== "PACKET_PRINTED";
+          action !== "PACKET_PRINTED" &&
+          // Offered only when the board flags a card (spec 3.3).
+          action !== "CARD_DESTROYED";
         expect([s, action, offered.has(action)]).toEqual([s, action, accepted && person]);
       }
     }
@@ -116,7 +118,7 @@ describe("the buttons a job offers", () => {
   it("offers every person's action in at least one state (no action is lost to a bad sample)", () => {
     const seen = new Set(everyState.flatMap((s) => offeredActions(s)));
     for (const action of ACTIONS) {
-      if (SYSTEM_ONLY_ACTIONS.has(action) || action.startsWith("PACKET_")) continue;
+      if (SYSTEM_ONLY_ACTIONS.has(action) || action.startsWith("PACKET_") || action === "CARD_DESTROYED") continue;
       expect([action, seen.has(action)]).toEqual([action, true]);
     }
   });

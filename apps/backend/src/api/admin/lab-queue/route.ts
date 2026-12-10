@@ -12,6 +12,8 @@ import {
 import { readinessOf } from "../../../modules/lms/readiness-read";
 import { captureException } from "../../../lib/observability/sentry";
 import { errorKind } from "../lab-jobs/production-http";
+import { AGENT_OFFLINE_AFTER_MS } from "../../../modules/lms/card";
+import type { CardFlags } from "../../../modules/lms/service";
 
 /**
  * GET /admin/lab-queue: every job the lab still has work on, for the queue
@@ -25,8 +27,10 @@ import { errorKind } from "../lab-jobs/production-http";
  */
 export async function GET(req: MedusaRequest, res: MedusaResponse): Promise<void> {
   const lms = req.scope.resolve(LMS_MODULE) as LmsModuleService;
-  const all = await lms.listQueue();
   const now = new Date();
+  // Cancelled jobs stay on the board while a printed card is not yet
+  // confirmed shredded (spec 3.3).
+  const all = await lms.listQueue(await lms.cancelledJobsWithCardToShred());
   const listed = all.slice(0, QUEUE_LIMIT);
   // Whether each job at `ready` has a stocked lens and a traced frame
   // (spec 2.4, 2.5.2.2): yes or no only, never the SKU.
@@ -39,8 +43,18 @@ export async function GET(req: MedusaRequest, res: MedusaResponse): Promise<void
     console.error(`[admin/lab-queue] readiness failed: ${errorKind(err)}`);
     captureException(new Error(`admin/lab-queue readiness failed: ${errorKind(err)}`), { tags: { route: "admin/lab-queue" } });
   }
+  // Card flags (spec 3.3, 4.7). Like readiness, a failed read leaves the
+  // board up without them.
+  let cards = new Map<string, CardFlags>();
+  try {
+    cards = await lms.cardFlagsOf(listed.map((j) => j.id), now);
+  } catch (err) {
+    console.error(`[admin/lab-queue] card flags failed: ${errorKind(err)}`);
+    captureException(new Error(`admin/lab-queue card flags failed: ${errorKind(err)}`), { tags: { route: "admin/lab-queue" } });
+  }
+  const lastPoll = await lms.printAgentLastPoll().catch(() => null);
   const jobs = listed.map((job) => {
-    const row = { ...job, ...(ready.get(job.id) ?? {}) };
+    const row = { ...job, ...(ready.get(job.id) ?? {}), ...(cards.get(job.id) ?? {}) };
     const { lens_not_stocked: _l, frame_traced: _f, ...shown } = row;
     return { ...shown, column: boardColumn(row), overdue: isOverdue(row, now) };
   });
@@ -55,5 +69,11 @@ export async function GET(req: MedusaRequest, res: MedusaResponse): Promise<void
     needs_ops: jobs.filter((j) => NEEDS_OPS_COLUMNS.has(j.column)).length,
     overdue_after_hours: { ...OVERDUE_AFTER_HOURS, ...OVERDUE_WAITING_HOURS },
     truncated: all.length > QUEUE_LIMIT,
+    // "The card printer has been offline since 03:12" (spec 4.7.2): when
+    // the print agent last asked for work, and whether that is too long ago.
+    printer: {
+      last_poll_at: lastPoll ? lastPoll.toISOString() : null,
+      offline: lastPoll === null || now.getTime() - lastPoll.getTime() > AGENT_OFFLINE_AFTER_MS,
+    },
   });
 }

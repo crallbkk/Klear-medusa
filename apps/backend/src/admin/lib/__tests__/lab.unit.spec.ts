@@ -65,6 +65,7 @@ const TYPED: Record<string, { values: Record<string, string>; on: JobState }> = 
   LENS_CUT_CONFIRMED: { values: {}, on: state("cancelled", { cut_question_pending: true }) },
   LAB_INVOICED: { values: { invoiced: "1300" }, on: state("received_from_lab") },
   NOTE: { values: { text: "called the lab" }, on: state("edged") },
+  CARD_DESTROYED: { values: {}, on: state("cancelled") },
   HOLD: { values: { reason: "customer asked" }, on: state("edged") },
   RELEASE: { values: {}, on: state("edged", { on_hold: true }) },
   // The quote is chosen on the screen (its row's button), not typed.

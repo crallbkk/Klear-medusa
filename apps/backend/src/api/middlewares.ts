@@ -61,6 +61,7 @@ export default defineMiddlewares({
     { matcher: "/admin/lab-jobs/:id/production", methods: ["GET"], policies: [LAB_READ] },
     { matcher: "/admin/lab-jobs/:id/packet", methods: ["POST"], policies: [LAB_READ] },
     { matcher: "/admin/lab-jobs/:id/actions", methods: ["POST"], policies: [LAB_ACT] },
+    { matcher: "/admin/lab-jobs/:id/reprint", methods: ["POST"], policies: [LAB_ACT] },
     { matcher: "/admin/lab-jobs/:id/ops-actions", methods: ["POST"], policies: [LAB_OPS] },
     { matcher: "/admin/lab-jobs/:id/rx-changed", methods: ["POST"], policies: [LAB_OPS] },
     { matcher: "/admin/lab-jobs/:id/retry", methods: ["POST"], policies: [LAB_OPS] },

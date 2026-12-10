@@ -13,6 +13,9 @@ import type { MedusaRequest, MedusaResponse } from "@medusajs/framework";
  * 3. `KLEAR_LENS_SNAPSHOT_SECRET`: send lens on-hand to one LMS route.
  * 4. `KLEAR_ORDER_CANCEL_SECRET`: the Website cancels one unfulfilled order
  *    (`/order-cancel/:id`, contract 7).
+ * 5. `LMS_PRINT_AGENT_SECRET`: the lab's print agent fetches job cards and
+ *    reports them printed (`/lab-print/*`, LMS spec 4.3). It reads
+ *    prescriptions on waiting cards, so it opens nothing else.
  *
  * None is a Medusa admin key, and none opens another's route, so the
  * read-only feed secret can never write the lens snapshot.
@@ -29,6 +32,7 @@ export const VARIABLES = [
   "KLEAR_STOCK_SYNC_SECRET",
   "KLEAR_LENS_SNAPSHOT_SECRET",
   "KLEAR_ORDER_CANCEL_SECRET",
+  "LMS_PRINT_AGENT_SECRET",
 ] as const;
 type SecretVariable = (typeof VARIABLES)[number];
 

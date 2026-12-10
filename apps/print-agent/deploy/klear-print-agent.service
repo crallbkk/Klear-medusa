@@ -1,0 +1,31 @@
+[Unit]
+Description=Klear LMS print agent (job cards to the thermal printer)
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=simple
+User=klear-print
+Group=lp
+# LMS_BASE_URL, LMS_PRINT_AGENT_SECRET, PRINTER, POLL_SECONDS. chmod 600, owned by root.
+EnvironmentFile=/etc/klear/print-agent.env
+WorkingDirectory=/opt/klear/print-agent
+ExecStart=/usr/bin/node /opt/klear/print-agent/src/main.js
+Restart=always
+RestartSec=5
+# SIGTERM: the agent finishes the card in hand, then exits.
+KillSignal=SIGTERM
+TimeoutStopSec=30
+
+# Hardening: the agent only needs the network and the printer device.
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+# A file: printer path outside /dev needs to be listed here, e.g.
+# ReadWritePaths=/var/lib/klear-print
+DevicePolicy=closed
+DeviceAllow=/dev/usb/lp0 rw
+
+[Install]
+WantedBy=multi-user.target

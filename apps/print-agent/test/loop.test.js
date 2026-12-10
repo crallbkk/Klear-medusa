@@ -1,0 +1,266 @@
+import { test, before, after } from "node:test";
+import assert from "node:assert/strict";
+import http from "node:http";
+import net from "node:net";
+import os from "node:os";
+import path from "node:path";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { createApi } from "../src/api.js";
+import { createPrinter } from "../src/printer.js";
+import { createAgent, loadConfig } from "../src/main.js";
+import { sampleCard } from "./fixtures.js";
+
+const SECRET = "s".repeat(24) + "-test-secret-0123456789";
+
+/** Fake backend. `state.pending` is served; calls are recorded. */
+function fakeBackend() {
+  const state = { pending: [], status: 200, calls: [] };
+  const server = http.createServer((req, res) => {
+    let body = "";
+    req.on("data", (c) => (body += c));
+    req.on("end", () => {
+      state.calls.push({ method: req.method, url: req.url, auth: req.headers.authorization, body });
+      if (req.headers.authorization !== `Bearer ${SECRET}`) {
+        res.writeHead(401).end();
+        return;
+      }
+      if (state.status !== 200) {
+        res.writeHead(state.status).end("down");
+        return;
+      }
+      if (req.method === "GET" && req.url === "/lab-print/pending") {
+        res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ cards: state.pending }));
+        return;
+      }
+      if (req.method === "POST" && /^\/lab-print\/[^/]+\/(done|failed)$/.test(req.url)) {
+        res.writeHead(200, { "content-type": "application/json" }).end("{}");
+        return;
+      }
+      res.writeHead(404).end();
+    });
+  });
+  return new Promise((resolve) => {
+    server.listen(0, "127.0.0.1", () => {
+      state.url = `http://127.0.0.1:${server.address().port}`;
+      resolve({ state, close: () => new Promise((r) => server.close(r)) });
+    });
+  });
+}
+
+async function closedPort() {
+  const srv = net.createServer();
+  await new Promise((r) => srv.listen(0, "127.0.0.1", r));
+  const { port } = srv.address();
+  await new Promise((r) => srv.close(r));
+  return port;
+}
+
+function capture() {
+  const lines = [];
+  const log = (event, fields = {}) => lines.push(JSON.stringify({ event, ...fields }));
+  return { lines, log };
+}
+
+let dir;
+before(async () => {
+  dir = await mkdtemp(path.join(os.tmpdir(), "print-agent-"));
+});
+after(async () => {
+  await rm(dir, { recursive: true, force: true });
+});
+
+test("prints each pending card to the file printer and calls done", async () => {
+  const be = await fakeBackend();
+  try {
+    const file = path.join(dir, "ok.zpl");
+    be.state.pending = [
+      { print_id: "lprint_1", card: sampleCard() },
+      { print_id: "lprint_2", card: sampleCard({ job_ref_short: "lab-22222222" }) },
+    ];
+    const { lines, log } = capture();
+    const agent = createAgent({
+      api: createApi({ baseUrl: be.state.url, secret: SECRET }),
+      printer: createPrinter(`file:${file}`),
+      log,
+    });
+    const result = await agent.runOnce();
+    assert.equal(result.printed, 2);
+
+    const out = await readFile(file, "utf8");
+    assert.equal((out.match(/\^XA/g) || []).length, 2);
+    assert.ok(out.includes("lab-22222222"));
+
+    const posts = be.state.calls.filter((c) => c.method === "POST");
+    assert.deepEqual(
+      posts.map((c) => c.url),
+      ["/lab-print/lprint_1/done", "/lab-print/lprint_2/done"],
+    );
+    assert.ok(be.state.calls.every((c) => c.auth === `Bearer ${SECRET}`));
+
+    // Logs: ids and counts only, never the secret or card content.
+    const all = lines.join("\n");
+    assert.ok(!all.includes(SECRET));
+    for (const leak of ["-2.25", "LENS-SV", "Trace", "Ava Black", "lab-9C0D1E7A", "labjob_"]) {
+      assert.ok(!all.includes(leak), `log leaks ${leak}`);
+    }
+
+    // Offered again at once (done lost): not printed twice, done re-sent.
+    be.state.calls.length = 0;
+    be.state.pending = [{ print_id: "lprint_1", card: sampleCard() }];
+    const again = await agent.runOnce();
+    assert.equal(again.printed, 0);
+    assert.equal((await readFile(file, "utf8")).match(/\^XA/g).length, 2);
+    assert.deepEqual(
+      be.state.calls.filter((c) => c.method === "POST").map((c) => c.url),
+      ["/lab-print/lprint_1/done"],
+    );
+  } finally {
+    await be.close();
+  }
+});
+
+test("re-offered after 2 minutes: prints again", async () => {
+  const be = await fakeBackend();
+  try {
+    const file = path.join(dir, "reoffer.zpl");
+    let clock = 1_000_000;
+    const agent = createAgent({
+      api: createApi({ baseUrl: be.state.url, secret: SECRET }),
+      printer: createPrinter(`file:${file}`),
+      log: () => {},
+      now: () => clock,
+    });
+    be.state.pending = [{ print_id: "lprint_9", card: sampleCard() }];
+    await agent.runOnce();
+    clock += 2 * 60 * 1000 + 1;
+    const r = await agent.runOnce();
+    assert.equal(r.printed, 1);
+    assert.equal((await readFile(file, "utf8")).match(/\^XA/g).length, 2);
+  } finally {
+    await be.close();
+  }
+});
+
+test("printer unreachable: first card failed as offline, rest of batch left", async () => {
+  const be = await fakeBackend();
+  try {
+    const port = await closedPort();
+    be.state.pending = [
+      { print_id: "lprint_a", card: sampleCard() },
+      { print_id: "lprint_b", card: sampleCard() },
+    ];
+    const agent = createAgent({
+      api: createApi({ baseUrl: be.state.url, secret: SECRET }),
+      printer: createPrinter(`tcp://127.0.0.1:${port}`, { timeoutMs: 8000, statusTimeoutMs: 8000 }),
+      log: () => {},
+    });
+    const r = await agent.runOnce();
+    assert.equal(r.printed, 0);
+    assert.equal(r.failed, 1);
+    const posts = be.state.calls.filter((c) => c.method === "POST");
+    assert.equal(posts.length, 1);
+    assert.equal(posts[0].url, "/lab-print/lprint_a/failed");
+    assert.deepEqual(JSON.parse(posts[0].body), { code: "offline" });
+  } finally {
+    await be.close();
+  }
+});
+
+test("missing device path is reported offline", async () => {
+  const be = await fakeBackend();
+  try {
+    be.state.pending = [{ print_id: "lprint_d", card: sampleCard() }];
+    const agent = createAgent({
+      api: createApi({ baseUrl: be.state.url, secret: SECRET }),
+      printer: createPrinter(`file:${path.join(dir, "no-such-dir", "lp0")}`),
+      log: () => {},
+    });
+    await agent.runOnce();
+    const post = be.state.calls.find((c) => c.method === "POST");
+    assert.equal(post.url, "/lab-print/lprint_d/failed");
+    assert.deepEqual(JSON.parse(post.body), { code: "offline" });
+  } finally {
+    await be.close();
+  }
+});
+
+test("malformed card is reported failed 'other' and the batch continues", async () => {
+  const be = await fakeBackend();
+  try {
+    const file = path.join(dir, "bad.zpl");
+    be.state.pending = [
+      { print_id: "lprint_bad", card: { nope: true } },
+      { print_id: "lprint_good", card: sampleCard() },
+    ];
+    const agent = createAgent({
+      api: createApi({ baseUrl: be.state.url, secret: SECRET }),
+      printer: createPrinter(`file:${file}`),
+      log: () => {},
+    });
+    const r = await agent.runOnce();
+    assert.equal(r.printed, 1);
+    const posts = be.state.calls.filter((c) => c.method === "POST");
+    assert.deepEqual(posts.map((c) => c.url), ["/lab-print/lprint_bad/failed", "/lab-print/lprint_good/done"]);
+    assert.deepEqual(JSON.parse(posts[0].body), { code: "other" });
+  } finally {
+    await be.close();
+  }
+});
+
+test("backend 503 does not crash; the loop keeps polling and stops on abort", async () => {
+  const be = await fakeBackend();
+  try {
+    be.state.status = 503;
+    const { lines, log } = capture();
+    const agent = createAgent({
+      api: createApi({ baseUrl: be.state.url, secret: SECRET }),
+      printer: createPrinter(`file:${path.join(dir, "never.zpl")}`),
+      log,
+    });
+    const r = await agent.runOnce();
+    assert.equal(r.ok, false);
+    assert.ok(lines.some((l) => l.includes('"kind":"http_503"')));
+
+    const ctrl = new AbortController();
+    const running = agent.run(ctrl.signal, 20);
+    await new Promise((res) => setTimeout(res, 150));
+    ctrl.abort();
+    await running; // resolves: no throw, clean stop
+    const polls = be.state.calls.filter((c) => c.url === "/lab-print/pending").length;
+    assert.ok(polls >= 3, `kept polling (${polls})`);
+  } finally {
+    await be.close();
+  }
+});
+
+test("backend unreachable does not crash", async () => {
+  const port = await closedPort();
+  const { lines, log } = capture();
+  const agent = createAgent({
+    api: createApi({ baseUrl: `http://127.0.0.1:${port}`, secret: SECRET }),
+    printer: createPrinter(`file:${path.join(dir, "never2.zpl")}`),
+    log,
+  });
+  const r = await agent.runOnce();
+  assert.equal(r.ok, false);
+  assert.ok(lines.some((l) => l.includes("poll_failed")));
+});
+
+test("config: refuses a short secret, plain http to a remote host, bad PRINTER", () => {
+  const ok = { LMS_BASE_URL: "https://api.example.com", LMS_PRINT_AGENT_SECRET: SECRET, PRINTER: "tcp://10.0.0.5:9100" };
+  const c = loadConfig(ok);
+  assert.equal(c.pollMs, 10000);
+  assert.equal(c.baseUrl, "https://api.example.com");
+  assert.throws(() => loadConfig({ ...ok, LMS_PRINT_AGENT_SECRET: "short" }), /at least 32/);
+  assert.throws(() => loadConfig({ ...ok, LMS_PRINT_AGENT_SECRET: undefined }), /LMS_PRINT_AGENT_SECRET/);
+  assert.throws(() => loadConfig({ ...ok, LMS_BASE_URL: "http://api.example.com" }), /https/);
+  assert.doesNotThrow(() => loadConfig({ ...ok, LMS_BASE_URL: "http://localhost:9000" }));
+  assert.throws(() => loadConfig({ ...ok, PRINTER: "lpt1" }), /PRINTER/);
+  assert.throws(() => loadConfig({ ...ok, POLL_SECONDS: "0" }), /POLL_SECONDS/);
+  // error messages never carry the secret
+  try {
+    loadConfig({ ...ok, LMS_BASE_URL: "nope" });
+  } catch (err) {
+    assert.ok(!err.message.includes(SECRET));
+  }
+});

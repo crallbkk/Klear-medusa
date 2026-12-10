@@ -1,0 +1,156 @@
+// The print queue's rules (spec PHASE-1-SPEC.md 3.1, 4.4, 4.5, 4.6): which
+// card is stale, which job can have a card, which cards go out now. The
+// SQL is in the module service; the frame's trace slot comes through
+// Query. Used by `GET /lab-print/pending` and the reprint and warranty
+// routes.
+
+import type { MedusaContainer } from "@medusajs/framework/types";
+import { LMS_MODULE, type OpenCardRow } from "./service";
+import type LmsModuleService from "./service";
+import { packetProblem } from "./board";
+import { lensNotStocked } from "./readiness";
+import { framesOf } from "./readiness-read";
+import {
+  buildCard,
+  CARDS_PER_POLL,
+  MAX_PRINT_ATTEMPTS,
+  packetHash,
+  REOFFER_AFTER_MS,
+  type Card,
+  type PrintKind,
+} from "./card";
+import { ProductionError } from "./production";
+
+const PRINT_AGENT = { type: "system" as const, id: "print-agent" };
+
+/** Why a card must not be sent, ever again (spec 4.5.1, 4.5.3), or null. */
+export function staleReason(card: OpenCardRow): string | null {
+  if (card.stage === "cancelled") return "job cancelled";
+  if (packetProblem({ status: card.job_status, rx_redacted_at: card.rx_redacted_at })) return "packet not usable";
+  if (packetHash(card.packet_snapshot) !== card.packet_hash) return "packet changed";
+  // An auto or replacement card is for a job at `ready`; one that left it
+  // with no card (moved on by hand) must not print. Warranty remakes and
+  // reprints are printed at their own stages.
+  if ((card.kind === "auto" || card.kind === "replacement") && card.stage !== "ready") return "job left ready";
+  return null;
+}
+
+/** Held back, not voided: prints after release (spec 4.5.2). */
+export function heldBack(card: Pick<OpenCardRow, "on_hold" | "cut_question_pending">): boolean {
+  return card.on_hold || card.cut_question_pending;
+}
+
+/** Due to go out on this poll (spec 4.5.5, 4.7). */
+export function dueNow(card: Pick<OpenCardRow, "status" | "fetched_at" | "attempts">, now: Date): boolean {
+  if (card.status === "waiting") return true;
+  if (card.status === "fetched") {
+    return card.fetched_at !== null && now.getTime() - new Date(card.fetched_at).getTime() >= REOFFER_AFTER_MS;
+  }
+  if (card.status === "failed") return card.attempts < MAX_PRINT_ATTEMPTS;
+  return false;
+}
+
+/**
+ * Queue a first or replacement card for every job at `ready` that can have
+ * one and has none for its current packet (spec 3.1.2). Lots are not
+ * checked: the lot list does not exist yet (6.7.5.1.1).
+ */
+export async function ensureCards(container: MedusaContainer): Promise<number> {
+  const lms = container.resolve(LMS_MODULE) as LmsModuleService;
+  const candidates = await lms.cardCandidates();
+  if (candidates.length === 0) return 0;
+  const needing = candidates.filter((c) => {
+    if (!c.packet_snapshot) return false;
+    const hash = packetHash(c.packet_snapshot);
+    return !c.cards.some((card) => card.packet_hash === hash && card.status !== "void" && (card.kind === "auto" || card.kind === "replacement"));
+  });
+  if (needing.length === 0) return 0;
+  const frames = await framesOf(container, needing.map((c) => c.frame_product_id ?? "").filter(Boolean));
+  let queued = 0;
+  for (const c of needing) {
+    // Both lenses stocked and the frame traced (3.1.1); otherwise the
+    // readiness hold deals with it, and no card prints.
+    if (lensNotStocked(c.packet_snapshot)) continue;
+    if (!c.frame_product_id || frames.get(c.frame_product_id)?.slot == null) continue;
+    const hadCard = c.cards.some((card) => card.kind === "auto" || card.kind === "replacement");
+    const id = await lms.queueCard(c.id, hadCard ? "replacement" : "auto", packetHash(c.packet_snapshot));
+    if (id) queued++;
+  }
+  return queued;
+}
+
+/**
+ * One poll of the print agent (spec 4.5.4): record the poll, void stale
+ * cards, queue new ones, then send up to 20, each recorded as
+ * PACKET_PRINTED by the print agent BEFORE its content leaves (4.6).
+ */
+export async function pendingCards(
+  container: MedusaContainer,
+  now: Date,
+): Promise<Array<{ print_id: string; card: Card }>> {
+  const lms = container.resolve(LMS_MODULE) as LmsModuleService;
+  await lms.recordPrintAgentPoll(now);
+
+  const open = await lms.openCards();
+  await lms.voidCards(open.filter((c) => staleReason(c) !== null).map((c) => c.id));
+
+  await ensureCards(container);
+
+  const ready = (await lms.openCards())
+    .filter((c) => staleReason(c) === null && !heldBack(c) && dueNow(c, now))
+    .slice(0, CARDS_PER_POLL);
+  if (ready.length === 0) return [];
+
+  const frames = await framesOf(container, ready.map((c) => c.frame_product_id ?? "").filter(Boolean));
+  const out: Array<{ print_id: string; card: Card }> = [];
+  for (const c of ready) {
+    try {
+      // The same key on a re-offer: the print is recorded once (4.6).
+      await lms.applyProductionAction({
+        job_id: c.lab_job_id,
+        action: "PACKET_PRINTED",
+        idempotency_key: `print:${c.id}`,
+        actor: PRINT_AGENT,
+      });
+    } catch (err) {
+      // Not recorded, so not sent. Logged by id and kind only.
+      const kind = err instanceof ProductionError ? err.code : err instanceof Error ? err.name : "unknown";
+      console.error(`[lab-print] card ${c.id} for job ${c.lab_job_id} not recorded: ${kind}`);
+      continue;
+    }
+    if (!(await lms.markCardFetched(c.id))) continue;
+    const frame = c.frame_product_id ? frames.get(c.frame_product_id) : undefined;
+    out.push({
+      print_id: c.id,
+      card: buildCard({
+        jobId: c.lab_job_id,
+        kind: c.kind as PrintKind,
+        packet: c.packet_snapshot ?? {},
+        traceSlot: frame?.slot ?? null,
+        frameName: frame?.name ?? null,
+        now,
+      }),
+    });
+  }
+  return out;
+}
+
+/**
+ * Queue a card by hand or for a warranty remake (spec 3.1.6). Bound to the
+ * job's current packet. Returns the card id, or null when one of this kind
+ * is already waiting.
+ */
+export async function queueCardFor(
+  container: MedusaContainer,
+  jobId: string,
+  kind: Extract<PrintKind, "reprint" | "warranty_remake">,
+  reason: string | null,
+): Promise<string | null> {
+  const lms = container.resolve(LMS_MODULE) as LmsModuleService;
+  const [job] = (await lms.listLabJobs({ id: jobId }, { select: ["id", "packet_snapshot"], take: 1 })) as unknown as Array<{
+    id: string;
+    packet_snapshot: Record<string, unknown> | null;
+  }>;
+  if (!job) throw new ProductionError("not_found", "no such lab job");
+  return lms.queueCard(jobId, kind, packetHash(job.packet_snapshot), reason);
+}
