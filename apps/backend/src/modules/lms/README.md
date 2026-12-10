@@ -414,7 +414,15 @@ not the card's fault. No card is sent more than 10 times in all. Stale
 cards are swept on every poll and every minute by the readiness job, so
 the board learns of a card to shred or replace while the printer is down.
 A reprint or warranty card is never sent once the job is packed. A
-CARD_DESTROYED after a card was last sent clears its shred or replace. A claim checks, in the same statement, that the job
+CARD_DESTROYED clears a card's shred or replace once recorded after the
+card was sent and became wrong (voided, or its job cancelled). One card of
+a job is out at a time, whatever its kind; a failed card steps aside for a
+waiting reprint, and one of the same packet that may be in the tray is
+closed as printed. A card whose `done` lands for a packed job is voided,
+so the job asks for it to be shredded. A card sent 10 times with no report
+is moved to failed by the sweep. The agent does not report a send that
+timed out (the printer may still print it): the card stays on paper and
+is offered again after the wait. A claim checks, in the same statement, that the job
 row is as the poll read it (`updated_at`). A new card closes the job's
 failed ones; a printed card closes older failed ones. A
 sent card whose job a person moved on from `ready` is closed as printed,

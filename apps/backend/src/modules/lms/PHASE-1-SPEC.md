@@ -468,8 +468,10 @@ A browser cannot print without a person. So:
       possible if someone moved it on with no card): voided, or closed as
       printed if it may already be in the tray.
    Stage moves up to QC do not void `warranty_remake` or `reprint` cards;
-   once the job is packed one is voided and never printed. A claim checks
-   all of these again in the same statement.
+   once the job is packed one is voided and never printed (one whose
+   `done` lands after Pack is voided and flagged to shred). A claim checks
+   all of these again in the same statement, and sends one card of a job
+   at a time.
    4. **Order inside `pending`:** first void stale cards, then run
       `ensureCards`, then pick the cards to send. A new card is inserted with
       "on conflict do nothing", so a race or a leftover live card can never

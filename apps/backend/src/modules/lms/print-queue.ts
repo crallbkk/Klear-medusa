@@ -115,6 +115,8 @@ export async function ensureCards(container: MedusaContainer): Promise<number> {
   const needing = candidates.filter((c) => {
     if (!c.packet_snapshot) return false;
     const hash = packetHash(c.packet_snapshot);
+    // A card on its way (a reprint at ready) is the job's card.
+    if (c.cards.some((card) => card.status === "waiting" || card.status === "fetched")) return false;
     return !c.cards.some((card) => card.packet_hash === hash && card.status !== "void");
   });
   if (needing.length > 0) {
@@ -125,8 +127,13 @@ export async function ensureCards(container: MedusaContainer): Promise<number> {
       if (lensNotStocked(c.packet_snapshot)) continue;
       if (!c.frame_product_id || frames.get(c.frame_product_id)?.slot == null) continue;
       const hadCard = c.cards.some((card) => card.on_paper);
-      const id = await lms.queueCard(c.id, hadCard ? "replacement" : "auto", packetHash(c.packet_snapshot));
-      if (id) queued++;
+      // One job's failure never stops the cards of the others (4.5.4).
+      try {
+        const id = await lms.queueCard(c.id, hadCard ? "replacement" : "auto", packetHash(c.packet_snapshot));
+        if (id) queued++;
+      } catch (e) {
+        console.error(`[lab-print] card not queued for job ${c.id}: ${e instanceof Error ? e.name : "unknown"}`);
+      }
     }
   }
 
@@ -135,8 +142,12 @@ export async function ensureCards(container: MedusaContainer): Promise<number> {
   // bench works it.
   for (const w of await lms.warrantyCandidates()) {
     if (!w.packet_snapshot) continue;
-    const id = await lms.queueCard(w.id, "warranty_remake", packetHash(w.packet_snapshot));
-    if (id) queued++;
+    try {
+      const id = await lms.queueCard(w.id, "warranty_remake", packetHash(w.packet_snapshot));
+      if (id) queued++;
+    } catch (e) {
+      console.error(`[lab-print] warranty card not queued for job ${w.id}: ${e instanceof Error ? e.name : "unknown"}`);
+    }
   }
   return queued;
 }
@@ -148,11 +159,26 @@ export async function ensureCards(container: MedusaContainer): Promise<number> {
  * while the printer is down and the agent is not polling.
  */
 export async function sweepCards(lms: LmsModuleService, now: Date): Promise<void> {
-  const stale = (await lms.openCards())
+  const open = await lms.openCards();
+  const stale = open
     .map((c) => ({ c, reason: staleReason(c) }))
     .filter((s) => s.reason !== null);
   await lms.settleCards(stale.filter((s) => settles(s.c, s.reason)).map((s) => s.c.id), now);
   await lms.voidCards(stale.filter((s) => !settles(s.c, s.reason)).map((s) => s.c.id), now);
+  await lms.expireCards(
+    open.filter((c) => staleReason(c) === null && expired(c, now)).map((c) => c.id),
+    now,
+  );
+}
+
+/** Sent the most times allowed and never reported on: it waits for a person. */
+export function expired(card: Pick<OpenCardRow, "status" | "sends" | "fetched_at">, now: Date): boolean {
+  return (
+    card.status === "fetched" &&
+    card.sends >= MAX_CARD_SENDS &&
+    card.fetched_at !== null &&
+    now.getTime() - new Date(card.fetched_at).getTime() >= REOFFER_AFTER_MS
+  );
 }
 
 /**

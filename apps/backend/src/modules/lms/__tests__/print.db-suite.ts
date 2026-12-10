@@ -406,11 +406,9 @@ export function printSuite(service: LmsModuleService): void {
       // Ops reprint while the first card is out; then the first one fails.
       await queueCardFor(container(), jobId, "reprint", "damaged", "u");
       await service.markCardFailed(auto.print_id, "other");
-      const sent = mine(await poll(), jobId);
-      const reprint = sent.find((c) => c.card.kind === "reprint")!;
-      const again = sent.find((c) => c.card.kind === "auto");
-      expect(again).toBeDefined();
-      await service.markCardFailed(again!.print_id, "other");
+      // The failed first card steps aside for the reprint.
+      const [reprint] = mine(await poll(), jobId);
+      expect(reprint.card.kind).toBe("reprint");
       expect((await cardsOf(jobId)).find((c) => c.kind === "auto")!.status).toBe("failed");
       await service.markCardDone(reprint.print_id);
       expect((await cardsOf(jobId)).find((c) => c.kind === "auto")!.status).toBe("void");
@@ -534,6 +532,70 @@ export function printSuite(service: LmsModuleService): void {
       // The reprint is live: a second ask is refused and must change nothing.
       await service.queueCard(jobId, "reprint", "h", "lost", "u");
       expect((await cardsOf(jobId)).find((c) => c.kind === "auto")!.status).toBe("failed");
+    });
+
+    it("a replacement card printed before the old one was shredded is flagged once it goes wrong too (round-4 major)", async () => {
+      const jobId = await readyJob();
+      const [a] = mine(await poll(), jobId);
+      await service.markCardDone(a.print_id);
+      await sql(`update lab_job set packet_snapshot = jsonb_set(packet_snapshot, '{prescription,pd_left}', '30') where id = $1`, [jobId]);
+      const [b] = mine(await poll(), jobId);
+      await service.markCardDone(b.print_id);
+      expect(await flagsOf(jobId)).toMatchObject({ card_replace: true });
+      // B in hand, A shredded; then the customer cancels.
+      await apply(jobId, "CARD_DESTROYED");
+      expect(await flagsOf(jobId)).toMatchObject({ card_replace: false, card_shred: false });
+      await service.applyProductionAction({ job_id: jobId, action: "CANCELLED", idempotency_key: `cancel-b:${jobId}`, actor: { type: "system", id: "t" } });
+      await sweepCards(service, new Date());
+      expect(await flagsOf(jobId)).toMatchObject({ card_shred: true });
+      expect(await service.cancelledJobsWithCardToShred()).toContain(jobId);
+    });
+
+    it("a card sent 10 times with no report is failed by the sweep, so a reprint can be queued and prints", async () => {
+      const jobId = await readyJob();
+      await moveTo(jobId, "edged");
+      const [r] = await Promise.all([queueCardFor(container(), jobId, "reprint", "lost", "u")]);
+      expect(r).toBeTruthy();
+      mine(await poll(), jobId);
+      await sql(`update lab_print set sends = 10, fetched_at = now() - interval '3 minutes' where lab_job_id = $1`, [jobId]);
+      await sweepCards(service, new Date());
+      expect((await cardsOf(jobId))[0]).toMatchObject({ status: "failed" });
+      expect(await flagsOf(jobId)).toMatchObject({ card_not_printed: true });
+      expect(await queueCardFor(container(), jobId, "reprint", "lost", "u")).toBeTruthy();
+      const [again] = mine(await poll(), jobId);
+      await service.markCardDone(again.print_id);
+      expect(await flagsOf(jobId)).toMatchObject({ card_not_printed: false });
+    });
+
+    it("sends one card of a job at a time: a reprint pressed while the first card waits goes out after it", async () => {
+      const jobId = await readyJob();
+      await ensureCards(container());
+      await queueCardFor(container(), jobId, "reprint", "lost", "u");
+      expect(mine(await poll(), jobId)).toHaveLength(1);
+    });
+
+    it("a card that printed after Pack (claimed just before) is flagged to shred", async () => {
+      const jobId = await readyJob();
+      const [first] = mine(await poll(), jobId);
+      await service.markCardDone(first.print_id);
+      await moveTo(jobId, "qc_passed");
+      await queueCardFor(container(), jobId, "reprint", "damaged", "u");
+      const [r] = mine(await poll(), jobId);
+      await apply(jobId, "PACKED");
+      await service.markCardDone(r.print_id);
+      await sweepCards(service, new Date());
+      expect(await flagsOf(jobId)).toMatchObject({ card_shred: true });
+    });
+
+    it("a failed card of the same packet that may be in the tray is closed as printed, not flagged to shred", async () => {
+      const jobId = await readyJob();
+      const [card] = mine(await poll(), jobId);
+      await sql(`update lab_print set fetched_at = fetched_at - interval '3 minutes' where id = $1`, [card.print_id]);
+      mine(await poll(), jobId);
+      await service.markCardFailed(card.print_id, "paper_out");
+      await queueCardFor(container(), jobId, "reprint", "damaged", "u");
+      expect((await cardsOf(jobId)).find((c) => c.kind === "auto")!.status).toBe("done");
+      expect(await flagsOf(jobId)).toMatchObject({ card_shred: false, card_replace: false });
     });
 
     it("tells the board when the agent last asked for work", async () => {

@@ -376,3 +376,26 @@ test("a card printed earlier in this run and given back after a printer fault is
     await be.close();
   }
 });
+
+test("a send that timed out is not reported (it may still print); the rest of the batch is given back", async () => {
+  const be = await fakeBackend();
+  try {
+    const printer = {
+      kind: "fake",
+      checkReady: async () => {},
+      send: async () => {
+        throw new PrinterError("offline", "timeout");
+      },
+    };
+    const agent = createAgent({ api: createApi({ baseUrl: be.state.url, secret: SECRET }), printer, log: () => {} });
+    be.state.pending = [
+      { print_id: "lprint_t1", card: sampleCard() },
+      { print_id: "lprint_t2", card: sampleCard() },
+    ];
+    await agent.runOnce();
+    const posts = be.state.calls.filter((c) => c.method === "POST").map((c) => c.url);
+    assert.deepEqual(posts, ["/lab-print/lprint_t2/failed"]);
+  } finally {
+    await be.close();
+  }
+});

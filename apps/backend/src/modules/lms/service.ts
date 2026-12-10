@@ -2463,6 +2463,23 @@ class LmsModuleService extends MedusaService({
   }
 
   /**
+   * Sent cards at the send limit whose report never came: never offered
+   * again, so moved to `failed` ("Card not printed"), which frees the job
+   * for a reprint (a live card would block it) and lets a printed card
+   * close it. Keeps `on_paper`: one of its sends may have printed.
+   */
+  async expireCards(ids: string[], at: Date = new Date()): Promise<void> {
+    if (ids.length === 0) return;
+    await this.sql((em) =>
+      em.execute(
+        `update "lab_print" set "status" = 'failed', "failure_code" = coalesce("failure_code", 'other'), "updated_at" = ?
+          where "id" in (${ids.map(() => "?").join(", ")}) and "status" = 'fetched' and "sends" >= ${MAX_CARD_SENDS_SQL}`,
+        [at, ...ids],
+      ),
+    );
+  }
+
+  /**
    * Jobs at `ready` that may get their first or a replacement card (spec
    * 3.1.1): packet usable, not on hold, no cut question. With the packet,
    * to hash it and check its lens stock, and the cards each already has.
@@ -2500,7 +2517,9 @@ class LmsModuleService extends MedusaService({
                 and e."from_stage" in ('labelled', 'delivered')
            ) r on r."at" is not null
           where j."deleted_at" is null
-            and j."stage" in ('ready', 'printed', 'lens_issued', 'sent_to_lab', 'received_from_lab', 'edged', 'mounted', 'qc_failed', 'qc_passed')
+            -- Not at ready: a job sent back there (a changed prescription)
+            -- gets its card from cardCandidates, never a second one here.
+            and j."stage" in ('printed', 'lens_issued', 'sent_to_lab', 'received_from_lab', 'edged', 'mounted', 'qc_failed', 'qc_passed')
             and j."status" in ('queued', 'submitting', 'submitted') and j."rx_redacted_at" is null
             and not exists (
               select 1 from "lab_print" p
@@ -2540,11 +2559,14 @@ class LmsModuleService extends MedusaService({
             where exists (select 1 from "lab_job" j where j."id" = ? and j."rx_redacted_at" is null)
            on conflict do nothing returning "id"
          ), "closed" as (
-           update "lab_print" set "status" = 'void', "voided_at" = ?, "updated_at" = ?
+           update "lab_print" set
+              "status" = case when "on_paper" and "packet_hash" = ? then 'done' else 'void' end,
+              "done_at" = case when "on_paper" and "packet_hash" = ? then ? else "done_at" end,
+              "voided_at" = case when "on_paper" and "packet_hash" = ? then "voided_at" else ? end, "updated_at" = ?
             where "lab_job_id" = ? and "status" = 'failed' and "deleted_at" is null and exists (select 1 from "ins")
          )
          select "id" from "ins"`,
-        [id, jobId, kind, reason, requestedBy, hash, at, at, jobId, at, at, jobId],
+        [id, jobId, kind, reason, requestedBy, hash, at, at, jobId, hash, hash, at, hash, at, at, jobId],
       ),
     );
     return rows[0]?.id ?? null;
@@ -2576,8 +2598,12 @@ class LmsModuleService extends MedusaService({
                           and j."rx_redacted_at" is null and not j."on_hold" and not j."cut_question_pending"
                           and (case when p."kind" in ('auto', 'replacement') then j."stage" = 'ready'
                                     else j."stage" in ${REPRINT_STAGES_SQL} end))
-            and not exists (select 1 from "lab_print" q where q."lab_job_id" = p."lab_job_id" and q."kind" = p."kind"
-                              and q."id" <> p."id" and q."status" in ('waiting', 'fetched') and q."deleted_at" is null)
+            -- One card of a job out at a time, whatever its kind; and a
+            -- failed card steps aside for any waiting card of its job (a
+            -- reprint asked for since; the unique index allows one live
+            -- card per kind).
+            and not exists (select 1 from "lab_print" q where q."lab_job_id" = p."lab_job_id" and q."id" <> p."id" and q."deleted_at" is null
+                              and (q."status" = 'fetched' or (q."status" = 'waiting' and (q."kind" = p."kind" or p."status" = 'failed'))))
           returning p."id"`,
         [at, at, id, new Date(at.getTime() - REOFFER_AFTER_MS_SQL), jobUpdatedAt],
       ),
@@ -2609,19 +2635,32 @@ class LmsModuleService extends MedusaService({
     const rows = await this.sql((em) =>
       em.execute(
         `with "d" as (
-           update "lab_print" set
-              "status" = case when "status" = 'void' then 'void' else 'done' end,
-              "done_at" = coalesce("done_at", ?), "on_paper" = true, "updated_at" = ?
-            where "id" = ? and "fetched_at" is not null and "deleted_at" is null
-            returning "id", "lab_job_id", "created_at"
+           -- Printed for a job already packed (or cancelled): a wrong card
+           -- in the tray, voided so the job asks for it to be shredded.
+           update "lab_print" p set
+              "status" = case when p."status" = 'void'
+                                or not exists (select 1 from "lab_job" j where j."id" = p."lab_job_id"
+                                                 and j."stage" in ${REPRINT_STAGES_SQL}) then 'void' else 'done' end,
+              "voided_at" = case when p."status" = 'void'
+                                or exists (select 1 from "lab_job" j where j."id" = p."lab_job_id"
+                                             and j."stage" in ${REPRINT_STAGES_SQL}) then p."voided_at" else ? end,
+              "done_at" = coalesce(p."done_at", ?), "on_paper" = true, "updated_at" = ?
+            where p."id" = ? and p."fetched_at" is not null and p."deleted_at" is null
+            returning "id", "lab_job_id", "created_at", "packet_hash"
          ), "closed" as (
-           update "lab_print" o set "status" = 'void', "voided_at" = ?, "updated_at" = ?
+           -- A failed card of the same packet that may be in the tray is
+           -- a good card: closed as printed, not flagged to shred.
+           update "lab_print" o set
+              "status" = case when o."on_paper" and o."packet_hash" = d."packet_hash" then 'done' else 'void' end,
+              "done_at" = case when o."on_paper" and o."packet_hash" = d."packet_hash" then ? else o."done_at" end,
+              "voided_at" = case when o."on_paper" and o."packet_hash" = d."packet_hash" then o."voided_at" else ? end,
+              "updated_at" = ?
              from "d" where o."lab_job_id" = d."lab_job_id" and o."id" <> d."id"
               and o."status" = 'failed' and o."created_at" <= d."created_at"
             returning o."id"
          )
          select "id" from "d"`,
-        [at, at, id, at, at],
+        [at, at, at, id, at, at, at],
       ),
     );
     return rows.length > 0;
@@ -2677,6 +2716,10 @@ class LmsModuleService extends MedusaService({
            select "lab_job_id", max("created_at") as "at" from "production_event"
             where "action" = 'CARD_DESTROYED' and "lab_job_id" in (${ids.map(() => "?").join(", ")})
             group by "lab_job_id"
+         ), cancelled as (
+           select "lab_job_id", max("created_at") as "at" from "production_event"
+            where "action" = 'CANCELLED' and "lab_job_id" in (${ids.map(() => "?").join(", ")})
+            group by "lab_job_id"
          ), packed as (
            select "lab_job_id", max("created_at") as "at" from "production_event"
             where "action" = 'PACKED' and "lab_job_id" in (${ids.map(() => "?").join(", ")})
@@ -2687,14 +2730,21 @@ class LmsModuleService extends MedusaService({
              select 1 from "lab_print" p
               where p."lab_job_id" = j."id" and p."on_paper" and p."deleted_at" is null
                 and (p."status" = 'void' or j."stage" = 'cancelled')
-                and (k."at" is null or p."fetched_at" > k."at")
-                and (d."at" is null or d."at" < p."fetched_at")
+                -- Pack shredded what was in the tray; a card that printed
+                -- after it (claimed just before) was not.
+                and (k."at" is null or coalesce(p."done_at", p."fetched_at") > k."at")
+                -- Cleared by a shred recorded once this card was wrong: after
+                -- it was sent and voided, or for a cancelled job after the
+                -- cancel (a sweep may void it later still).
+                and (d."at" is null or d."at" < greatest(p."fetched_at",
+                       case when j."stage" = 'cancelled' then coalesce(c."at", p."fetched_at")
+                            else coalesce(p."voided_at", p."fetched_at") end))
            ) as "shred",
            (j."stage" = 'ready' and exists (
              select 1 from "lab_print" p
               where p."lab_job_id" = j."id" and p."on_paper" and p."status" = 'void' and p."deleted_at" is null
-                and (k."at" is null or p."fetched_at" > k."at")
-                and (d."at" is null or d."at" < p."fetched_at")
+                and (k."at" is null or coalesce(p."done_at", p."fetched_at") > k."at")
+                and (d."at" is null or d."at" < greatest(p."fetched_at", p."voided_at"))
            )) as "replace",
            (j."stage" is distinct from 'cancelled' and not j."on_hold" and not j."cut_question_pending" and (
              exists (
@@ -2713,9 +2763,10 @@ class LmsModuleService extends MedusaService({
              order by p."updated_at" desc limit 1) as "failure_code"
            from "lab_job" j
            left join destroyed d on d."lab_job_id" = j."id"
+           left join cancelled c on c."lab_job_id" = j."id"
            left join packed k on k."lab_job_id" = j."id"
           where j."id" in (${ids.map(() => "?").join(", ")})`,
-        [...ids, ...ids, since, since, ...ids],
+        [...ids, ...ids, ...ids, since, since, ...ids],
       ),
     );
     for (const r of rows) {
@@ -2740,10 +2791,12 @@ class LmsModuleService extends MedusaService({
             and exists (
               select 1 from "lab_print" p where p."lab_job_id" = j."id" and p."on_paper" and p."deleted_at" is null
                 and not exists (select 1 from "production_event" k where k."lab_job_id" = j."id" and k."action" = 'PACKED'
-                                  and k."created_at" > p."fetched_at")
-                -- Shredded once it was last sent: as cardFlagsOf.
+                                  and k."created_at" > coalesce(p."done_at", p."fetched_at"))
+                -- Shredded after it was sent and the job cancelled: as cardFlagsOf.
                 and not exists (select 1 from "production_event" e where e."lab_job_id" = j."id" and e."action" = 'CARD_DESTROYED'
-                                  and e."created_at" >= p."fetched_at"))
+                                  and e."created_at" >= greatest(p."fetched_at",
+                                        (select max(c."created_at") from "production_event" c
+                                          where c."lab_job_id" = j."id" and c."action" = 'CANCELLED'))))
           order by j."stage_since" desc, j."id"
           limit 200`,
       ),

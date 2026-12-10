@@ -56,6 +56,7 @@ function run(
     openCards: opts.openCards ?? jest.fn().mockResolvedValue([]),
     settleCards: jest.fn().mockResolvedValue(undefined),
     voidCards: jest.fn().mockResolvedValue(undefined),
+    expireCards: jest.fn().mockResolvedValue(undefined),
     listReadinessCandidates: jest.fn().mockResolvedValue(jobs.map(({ packet: _p, ...j }) => j)),
     lensStockOfReadyJobs: jest.fn(async (ids: string[]) => {
       const { lensNotStocked } = jest.requireActual("../../modules/lms/readiness");
