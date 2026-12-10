@@ -136,7 +136,9 @@ export function parseHostStatus(buf) {
     paperOut: one[1] === "1",
     paused: one[2] === "1",
     headUp: two?.[2] === "1",
-    ribbonOut: two?.[3] === "1",
+    // Only in thermal transfer mode (q = 1): a direct thermal printer has
+    // no ribbon, and some report "ribbon out" all the time.
+    ribbonOut: two?.[3] === "1" && two?.[4] === "1",
   };
 }
 

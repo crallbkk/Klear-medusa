@@ -23,10 +23,13 @@ Node 20 or later. No dependencies, no build step.
    out, a connection that broke after it opened) is not reported: the
    card may still print, and the backend offers it again after 2 minutes.
    A card the agent cannot read is `other` and is not printed.
-4. On a network printer that answers the Zebra `~HS` status query, a
-   paper-out printer is reported as `paper_out` before sending, and the
-   agent does not poll while the printer says it is out of paper (the
-   board shows the printer offline after 5 minutes). Printers that do not
+4. On a network printer that answers the Zebra `~HS` status query, the
+   agent asks before every poll and every card. Out of paper is
+   `paper_out`; paused, head open, or (in thermal transfer mode) ribbon
+   out is `offline`. While any of these lasts the agent does not poll (the
+   board shows the printer offline after 5 minutes); the log line
+   `printer_not_ready` names which (`kind`). A Zebra often stays paused
+   after paper is reloaded: press its pause button. Printers that do not
    answer are just sent the label.
 5. If the backend is down or answers with an error, the agent logs it and
    tries again at the next poll. The loop never stops on an error.

@@ -672,6 +672,37 @@ export function printSuite(service: LmsModuleService): void {
       expect(sent.map((c) => [c.card.kind, c.card.replaces_earlier])).toEqual([["auto", false]]);
     });
 
+    it("a printed card made wrong by a rebuild after the job moved on is voided and flagged to shred", async () => {
+      const jobId = await readyJob();
+      const [card] = mine(await poll(), jobId);
+      await service.markCardDone(card.print_id);
+      await moveTo(jobId, "printed");
+      await sql(`update lab_job set packet_snapshot = jsonb_set(packet_snapshot, '{prescription,pd_left}', '30') where id = $1`, [jobId]);
+      await sweepCards(service, new Date());
+      expect((await cardsOf(jobId))[0].status).toBe("void");
+      expect(await flagsOf(jobId)).toMatchObject({ card_shred: true });
+    });
+
+    it("claims a card even when the job's updated_at carries microseconds", async () => {
+      const jobId = await readyJob();
+      await sql(`update lab_job set updated_at = '2026-12-10 01:02:03.123456+00' where id = $1`, [jobId]);
+      expect(mine(await poll(), jobId)).toHaveLength(1);
+    });
+
+    it("says Card not printed for a job back at ready after Pack whose old card was shredded and no new one can print", async () => {
+      const jobId = await readyJob();
+      const [first] = mine(await poll(), jobId);
+      await service.markCardDone(first.print_id);
+      await moveTo(jobId, "qc_passed");
+      await apply(jobId, "PACKED");
+      await moveTo(jobId, "ready");
+      // Same packet; nothing can be queued (no frame to trace), and time passes.
+      await sql(`update lab_job set stage_since = now() - interval '6 minutes', frame_product_id = null where id = $1`, [jobId]);
+      await sql(`update lab_print set created_at = now() - interval '20 minutes' where lab_job_id = $1`, [jobId]);
+      await sweepCards(service, new Date());
+      expect(await flagsOf(jobId)).toMatchObject({ card_not_printed: true });
+    });
+
     it("tells the board when the agent last asked for work", async () => {
       await poll();
       const last = await service.printAgentLastPoll();

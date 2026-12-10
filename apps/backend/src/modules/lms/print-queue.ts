@@ -194,7 +194,12 @@ export async function pendingCards(
   const lms = container.resolve(LMS_MODULE) as LmsModuleService;
   await lms.recordPrintAgentPoll(now);
   await sweepCards(lms, now);
-  await ensureCards(container);
+  // Queueing new cards failing never stops the cards already queued.
+  try {
+    await ensureCards(container);
+  } catch (e) {
+    console.error(`[lab-print] cards not queued this poll: ${e instanceof Error ? e.name : "unknown"}`);
+  }
 
   const ready = (await lms.openCards())
     .filter((c) => staleReason(c) === null && !heldBack(c) && dueNow(c, now))

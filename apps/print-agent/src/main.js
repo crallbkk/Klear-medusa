@@ -126,7 +126,7 @@ export function createAgent({ api, printer, log, now = Date.now }) {
     try {
       await printer.checkReady();
     } catch (err) {
-      log("printer_not_ready", { code: err instanceof PrinterError ? err.code : "other" });
+      log("printer_not_ready", { kind: err instanceof PrinterError ? err.kind : "unknown", code: err instanceof PrinterError ? err.code : "other" });
       return { ok: false, ...counts };
     }
     let items;

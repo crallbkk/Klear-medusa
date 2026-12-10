@@ -2426,7 +2426,9 @@ class LmsModuleService extends MedusaService({
                 j."rx_redacted_at", j."on_hold", j."cut_question_pending",
                 j."packet_snapshot", j."frame_product_id"
            from "lab_print" p join "lab_job" j on j."id" = p."lab_job_id"
-          where (p."status" in ('waiting', 'fetched', 'failed') or (p."status" = 'done' and j."stage" = 'ready'))
+          -- A printed card is checked while its job is in production too: a
+          -- packet rebuilt after the job moved on makes it wrong (shred).
+          where (p."status" in ('waiting', 'fetched', 'failed') or (p."status" = 'done' and j."stage" in ${REPRINT_STAGES_SQL}))
             and p."deleted_at" is null
           order by p."created_at", p."id"`,
       ),
@@ -2596,7 +2598,7 @@ class LmsModuleService extends MedusaService({
             or (p."status" = 'fetched' and p."fetched_at" <= ?))
             and p."sends" < ${MAX_CARD_SENDS_SQL}
             and exists (select 1 from "lab_job" j where j."id" = p."lab_job_id"
-                          and date_trunc('milliseconds', j."updated_at") = ?
+                          and date_trunc('milliseconds', j."updated_at") = date_trunc('milliseconds', ?::timestamptz)
                           and j."status" in ('queued', 'submitting', 'submitted')
                           and j."rx_redacted_at" is null and not j."on_hold" and not j."cut_question_pending"
                           and (case when p."kind" in ('auto', 'replacement') then j."stage" = 'ready'
@@ -2688,10 +2690,10 @@ class LmsModuleService extends MedusaService({
         `update "lab_print" set "status" = case when "status" = 'void' then 'void' else 'failed' end, "failure_code" = ?,
             "attempts" = "attempts" + (case when ? = 'other' then 1 else 0 end),
             "failures" = "failures" + 1, "on_paper" = ("sends" > "failures" + 1), "updated_at" = ?
-          -- On a void card, once: voidCards sets updated_at = voided_at, and
-          -- this report moves updated_at (a replayed report changes nothing).
+          -- On a void card while a send is still unreported (sends >
+          -- failures): a replayed report beyond that changes nothing.
           where "id" = ? and ("status" = 'fetched'
-                              or ("status" = 'void' and "fetched_at" is not null and "done_at" is null and "updated_at" = "voided_at"))
+                              or ("status" = 'void' and "fetched_at" is not null and "done_at" is null and "sends" > "failures"))
           returning "id"`,
         [code, code, at, id],
       ),

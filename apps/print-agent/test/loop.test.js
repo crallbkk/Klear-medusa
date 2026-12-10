@@ -422,13 +422,15 @@ test("a send that failed before the printer connection opened is reported offlin
 
 test("reads paper out, paused, head open and ribbon out from a Zebra ~HS answer", () => {
   const s1 = (b, c) => `\x02030,${b},${c},1245,000,0,0,0,000,0,0,0\x03\r\n`;
-  const s2 = (o, p) => `\x02001,0,${o},${p},0,2,4,0,00000000,1,000\x03\r\n`;
+  const s2 = (o, p, q = 1) => `\x02001,0,${o},${p},${q},2,4,0,00000000,1,000\x03\r\n`;
   assert.equal(parseHostStatus(""), null);
   assert.deepEqual(parseHostStatus(s1(0, 0) + s2(0, 0)), { paperOut: false, paused: false, headUp: false, ribbonOut: false });
   assert.equal(parseHostStatus(s1(1, 0)).paperOut, true);
   assert.equal(parseHostStatus(s1(0, 1)).paused, true);
   assert.equal(parseHostStatus(s1(0, 0) + s2(1, 0)).headUp, true);
   assert.equal(parseHostStatus(s1(0, 0) + s2(0, 1)).ribbonOut, true);
+  // A direct thermal printer has no ribbon: "ribbon out" is ignored there.
+  assert.equal(parseHostStatus(s1(0, 0) + s2(0, 1, 0)).ribbonOut, false);
   // String 1 only (the rest did not arrive in time): read what is there.
   assert.equal(parseHostStatus(s1(0, 1)).headUp, false);
 });
