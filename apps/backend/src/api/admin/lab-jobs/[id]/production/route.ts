@@ -11,6 +11,7 @@ import {
 } from "../../../../../modules/lms/production";
 import { alsoOffered, packetProblem } from "../../../../../modules/lms/board";
 import { REPRINT_STAGES } from "../../../../../modules/lms/card";
+import { printerState } from "../../../../../modules/lms/print-queue";
 import type { CardFlags } from "../../../../../modules/lms/service";
 import { isLabAccount } from "../../../lab-gate";
 import {
@@ -102,6 +103,8 @@ export async function GET(req: MedusaRequest, res: MedusaResponse): Promise<void
         reprint,
       },
       vendors,
+      // Every lab screen says when the card printer is offline (spec 4.7.2).
+      printer: await printerState(lms, new Date()),
     });
   } catch (err) {
     sendProductionError(res, err, "admin/lab-jobs/production", id);

@@ -40,7 +40,7 @@ prescriptions).
 | --- | --- | --- |
 | `LMS_BASE_URL` | yes | Backend origin, e.g. `https://api.klear.example`. Must be `https://` (plain `http://` only for `localhost`). |
 | `LMS_PRINT_AGENT_SECRET` | yes | Bearer token, at least 32 characters. Must equal the backend's `LMS_PRINT_AGENT_SECRET`. The agent refuses to start without it. |
-| `PRINTER` | yes | `tcp://192.168.1.50:9100` (raw ZPL over TCP) or `file:/dev/usb/lp0` (USB device on Linux, or any file, for testing). |
+| `PRINTER` | yes | `tcp://192.168.1.50:9100` (raw ZPL over TCP) or `file:/dev/usb/lp0` (USB device on Linux). A plain file is refused unless `PRINT_AGENT_TEST_FILE=1`: it would keep every card, prescription included. |
 | `POLL_SECONDS` | no | Seconds between polls. Default `10`. |
 
 Try it against a file without a printer:
@@ -48,7 +48,7 @@ Try it against a file without a printer:
 ```sh
 LMS_BASE_URL=https://api.klear.example \
 LMS_PRINT_AGENT_SECRET=... \
-PRINTER=file:./cards.zpl \
+PRINT_AGENT_TEST_FILE=1 PRINTER=file:./cards.zpl \
 npm start
 ```
 

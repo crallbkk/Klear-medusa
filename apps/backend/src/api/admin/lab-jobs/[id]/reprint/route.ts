@@ -10,8 +10,9 @@ import { actorOf, sendProductionError } from "../../production-http";
  * POST /admin/lab-jobs/[id]/reprint `{ reason }`: queue a new card for a
  * lost or damaged one (spec 4.8). `reason` is `lost` or `damaged`; never
  * free text. The card goes through the print agent like any other and is
- * recorded as printed when it is fetched. Answers `{ queued }`: false when
- * a reprint for this job is already waiting.
+ * recorded as printed when it is fetched; the card keeps who asked for it
+ * (`requested_by`). Answers `{ queued }`: false when a reprint for this job
+ * is already waiting.
  */
 export async function POST(req: MedusaRequest, res: MedusaResponse): Promise<void> {
   const actor = actorOf(req, res);
@@ -43,7 +44,7 @@ export async function POST(req: MedusaRequest, res: MedusaResponse): Promise<voi
       res.status(409).json({ type: "not_allowed", message: problem });
       return;
     }
-    const card = await queueCardFor(req.scope, id, "reprint", reason);
+    const card = await queueCardFor(req.scope, id, "reprint", reason, actor);
     res.json({ queued: card !== null });
   } catch (err) {
     sendProductionError(res, err, "admin/lab-jobs/reprint", id);

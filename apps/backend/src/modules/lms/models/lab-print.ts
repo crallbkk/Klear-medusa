@@ -32,6 +32,13 @@ const LabPrint = model
     voided_at: model.dateTime().nullable(),
     // paper_out | offline | other
     failure_code: model.text().nullable(),
+    // Might this card exist on paper? Set when it is sent, cleared when the
+    // agent says it did not print. What "find and shred" and "replace" go
+    // by: never a card that never left the server or failed to print.
+    on_paper: model.boolean().default(false),
+    // The person who asked for a reprint (an admin user id); null for a
+    // card queued by the system.
+    requested_by: model.text().nullable(),
   })
   .indexes([
     { name: "IDX_lab_print_lab_job_id", on: ["lab_job_id"] },

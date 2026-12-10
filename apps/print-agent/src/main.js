@@ -6,6 +6,8 @@ import { createPrinter, parsePrinter, PrinterError } from "./printer.js";
 import { renderCard, CardError } from "./zpl.js";
 
 const REOFFER_MS = 2 * 60 * 1000;
+/** How long the agent stops asking for cards after the printer failed. */
+const PRINTER_PAUSE_MS = 60 * 1000;
 const MIN_SECRET_LENGTH = 32;
 const LOCAL_HOSTS = new Set(["localhost", "127.0.0.1", "::1", "[::1]"]);
 
@@ -25,7 +27,12 @@ export function loadConfig(env = process.env) {
     // The bearer token gives read access to prescriptions: never send it in clear.
     throw new Error("LMS_BASE_URL must use https:// (http:// is allowed for localhost only)");
   }
-  parsePrinter(env.PRINTER); // throws a message naming PRINTER
+  const target = parsePrinter(env.PRINTER); // throws a message naming PRINTER
+  // A plain file keeps every card it is sent, prescriptions included: for
+  // testing only, never left on in the lab by mistake.
+  if (target.kind === "file" && !/^\/dev\//.test(target.path) && env.PRINT_AGENT_TEST_FILE !== "1") {
+    throw new Error("PRINTER=file: must name a device such as /dev/usb/lp0 (a plain file needs PRINT_AGENT_TEST_FILE=1, for testing only)");
+  }
   const pollRaw = env.POLL_SECONDS ?? "10";
   const poll = Number(pollRaw);
   if (!Number.isFinite(poll) || poll < 1 || poll > 3600) {
@@ -66,6 +73,9 @@ function sleep(ms, signal) {
 export function createAgent({ api, printer, log, now = Date.now }) {
   /** print_id -> time it was last printed in this process run */
   const printed = new Map();
+  /** After the printer failed, no poll until this time: a card is not taken
+   *  (and a print attempt used up) while the printer cannot print it. */
+  let pausedUntil = 0;
 
   function forget() {
     const cutoff = now() - 10 * REOFFER_MS;
@@ -86,6 +96,16 @@ export function createAgent({ api, printer, log, now = Date.now }) {
   /** Poll once and work through the batch. Never throws. */
   async function runOnce(signal) {
     const counts = { offered: 0, printed: 0, failed: 0, skipped: 0 };
+    if (now() < pausedUntil) return { ok: false, ...counts };
+    // Ask for cards only when the printer can print them (spec 4.5.5). While
+    // it cannot, the agent does not poll, and after 5 minutes every lab
+    // screen says the card printer is offline.
+    try {
+      await printer.checkReady();
+    } catch (err) {
+      log("printer_not_ready", { code: err instanceof PrinterError ? err.code : "other" });
+      return { ok: false, ...counts };
+    }
     let items;
     try {
       items = await api.getPending();
@@ -134,8 +154,11 @@ export function createAgent({ api, printer, log, now = Date.now }) {
         log("print_failed", { print_id: id, code, kind: err instanceof PrinterError ? err.kind : "unknown" });
         await report(id, "failed", code);
         // Printer unreachable or out of paper: the rest of the batch would
-        // fail the same way. Wait for the next poll.
-        if (code === "offline" || code === "paper_out") break;
+        // fail the same way. Stop, and do not ask again for a minute.
+        if (code === "offline" || code === "paper_out") {
+          pausedUntil = now() + PRINTER_PAUSE_MS;
+          break;
+        }
         continue;
       }
 

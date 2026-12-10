@@ -164,6 +164,7 @@ describe("GET /admin/lab-jobs/[id]/production", () => {
       rx_changed: false,
       warranty_remake: false,
       write_off: [],
+      reprint: false,
     });
 
     const working = makeRes();
@@ -314,6 +315,7 @@ describe("GET /admin/lab-jobs/[id]/production", () => {
       rx_changed: false,
       warranty_remake: false,
       write_off: [],
+      reprint: false,
     });
   });
 });

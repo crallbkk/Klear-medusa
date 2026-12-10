@@ -1,6 +1,6 @@
-import { buildCard, dueLabel, packetHash } from "../card";
-import { dueNow, heldBack, staleReason } from "../print-queue";
-import type { OpenCardRow } from "../service";
+import { buildCard, dueLabel, MAX_PRINT_ATTEMPTS, packetHash, REOFFER_AFTER_MS } from "../card";
+import { dueNow, heldBack, settles, staleReason } from "../print-queue";
+import { MAX_PRINT_ATTEMPTS_SQL, REOFFER_AFTER_MS_SQL, type OpenCardRow } from "../service";
 
 const RX = {
   sph_right: -2,
@@ -90,6 +90,7 @@ const open = (over: Partial<OpenCardRow>): OpenCardRow => ({
   packet_hash: packetHash(PACKET),
   attempts: 0,
   fetched_at: null,
+  on_paper: false,
   created_at: new Date("2026-12-10T00:00:00Z"),
   stage: "ready",
   job_status: "queued",
@@ -119,6 +120,14 @@ describe("which card is sent (spec 4.5)", () => {
     expect(staleReason(open({ kind: "warranty_remake", stage: "printed" }))).toBeNull();
   });
 
+  it("closes a sent card as printed when its job moved on, and voids every other stale card", () => {
+    expect(settles({ status: "fetched" }, "job left ready")).toBe(true);
+    expect(settles({ status: "waiting" }, "job left ready")).toBe(false);
+    expect(settles({ status: "failed" }, "job left ready")).toBe(false);
+    expect(settles({ status: "fetched" }, "packet changed")).toBe(false);
+    expect(settles({ status: "fetched" }, "job cancelled")).toBe(false);
+  });
+
   it("holds a card back while the job is held or a question is open", () => {
     expect(heldBack(open({ on_hold: true }))).toBe(true);
     expect(heldBack(open({ cut_question_pending: true }))).toBe(true);
@@ -133,5 +142,12 @@ describe("which card is sent (spec 4.5)", () => {
     expect(dueNow({ status: "failed", fetched_at: now, attempts: 4 }, now)).toBe(true);
     expect(dueNow({ status: "failed", fetched_at: now, attempts: 5 }, now)).toBe(false);
     expect(dueNow({ status: "done", fetched_at: now, attempts: 0 }, now)).toBe(false);
+  });
+});
+
+describe("the limits the SQL repeats", () => {
+  it("match the rules' own", () => {
+    expect(MAX_PRINT_ATTEMPTS_SQL).toBe(MAX_PRINT_ATTEMPTS);
+    expect(REOFFER_AFTER_MS_SQL).toBe(REOFFER_AFTER_MS);
   });
 });

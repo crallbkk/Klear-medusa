@@ -40,6 +40,7 @@ import {
   type LabCost,
   type LabEvent,
   type LabJob,
+  printerOfflineText,
 } from "../../../lib/lab";
 
 type JobResponse = {
@@ -67,6 +68,7 @@ type JobResponse = {
     reprint?: boolean;
   };
   vendors: string[];
+  printer?: { last_poll_at: string | null; offline: boolean };
 };
 
 type Eye = "right" | "left";
@@ -503,7 +505,7 @@ const JobScreen = ({ id }: { id: string }) => {
     mutationFn: (reason: "lost" | "damaged") =>
       sdk.client.fetch<{ queued: boolean }>(`/admin/lab-jobs/${id}/reprint`, { method: "POST", body: { reason } }),
     onSuccess: (result) => {
-      if (result.queued) toast.success("A new card will print in a few seconds.");
+      if (result.queued) toast.success("A new card is queued for the card printer.");
       else toast.info("A reprint for this job is already waiting for the printer.");
       return reload();
     },
@@ -619,6 +621,13 @@ const JobScreen = ({ id }: { id: string }) => {
           <div className="px-6 py-4">
             <Text size="small" leading="compact">
               Two remakes or more: customer service offers a refund at this point.
+            </Text>
+          </div>
+        ) : null}
+        {printerOfflineText(data.printer) ? (
+          <div className="px-6 py-4">
+            <Text size="small" leading="compact" weight="plus" className="text-ui-fg-error">
+              {printerOfflineText(data.printer)}
             </Text>
           </div>
         ) : null}

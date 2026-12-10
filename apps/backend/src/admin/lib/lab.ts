@@ -117,6 +117,18 @@ const STAGE_LABEL: Record<string, string> = {
 
 /** The board's columns, in the order they are shown: what needs a person
  *  first, then the stages in the order a job passes through them. */
+/** "03:12", Bangkok time, as the lab reads a clock. */
+export const bangkokTime = (iso: string) =>
+  new Date(iso).toLocaleTimeString("en-GB", { timeZone: "Asia/Bangkok", hour: "2-digit", minute: "2-digit" });
+
+/** The printer-offline line every lab screen shows (spec 4.7.2), or null. */
+export const printerOfflineText = (printer: { last_poll_at: string | null; offline: boolean } | undefined): string | null =>
+  !printer?.offline
+    ? null
+    : printer.last_poll_at
+      ? `The card printer has been offline since ${bangkokTime(printer.last_poll_at)}. Cards wait until it is back.`
+      : "The card printer has not connected yet.";
+
 export const BOARD_COLUMNS = [
   "question",
   "packet_failed",

@@ -12,7 +12,7 @@ import {
 import { readinessOf } from "../../../modules/lms/readiness-read";
 import { captureException } from "../../../lib/observability/sentry";
 import { errorKind } from "../lab-jobs/production-http";
-import { AGENT_OFFLINE_AFTER_MS } from "../../../modules/lms/card";
+import { printerState } from "../../../modules/lms/print-queue";
 import type { CardFlags } from "../../../modules/lms/service";
 
 /**
@@ -30,7 +30,16 @@ export async function GET(req: MedusaRequest, res: MedusaResponse): Promise<void
   const now = new Date();
   // Cancelled jobs stay on the board while a printed card is not yet
   // confirmed shredded (spec 3.3).
-  const all = await lms.listQueue(await lms.cancelledJobsWithCardToShred());
+  // A failed read leaves them off the board for now, and never takes the
+  // board down.
+  let toShred: string[] = [];
+  try {
+    toShred = await lms.cancelledJobsWithCardToShred();
+  } catch (err) {
+    console.error(`[admin/lab-queue] cancelled cards not read: ${errorKind(err)}`);
+    captureException(new Error(`admin/lab-queue cancelled cards not read: ${errorKind(err)}`), { tags: { route: "admin/lab-queue" } });
+  }
+  const all = await lms.listQueue(toShred);
   const listed = all.slice(0, QUEUE_LIMIT);
   // Whether each job at `ready` has a stocked lens and a traced frame
   // (spec 2.4, 2.5.2.2): yes or no only, never the SKU.
@@ -52,7 +61,7 @@ export async function GET(req: MedusaRequest, res: MedusaResponse): Promise<void
     console.error(`[admin/lab-queue] card flags failed: ${errorKind(err)}`);
     captureException(new Error(`admin/lab-queue card flags failed: ${errorKind(err)}`), { tags: { route: "admin/lab-queue" } });
   }
-  const lastPoll = await lms.printAgentLastPoll().catch(() => null);
+  const printer = await printerState(lms, now);
   const jobs = listed.map((job) => {
     const row = { ...job, ...(ready.get(job.id) ?? {}), ...(cards.get(job.id) ?? {}) };
     const { lens_not_stocked: _l, frame_traced: _f, ...shown } = row;
@@ -69,11 +78,6 @@ export async function GET(req: MedusaRequest, res: MedusaResponse): Promise<void
     needs_ops: jobs.filter((j) => NEEDS_OPS_COLUMNS.has(j.column)).length,
     overdue_after_hours: { ...OVERDUE_AFTER_HOURS, ...OVERDUE_WAITING_HOURS },
     truncated: all.length > QUEUE_LIMIT,
-    // "The card printer has been offline since 03:12" (spec 4.7.2): when
-    // the print agent last asked for work, and whether that is too long ago.
-    printer: {
-      last_poll_at: lastPoll ? lastPoll.toISOString() : null,
-      offline: lastPoll === null || now.getTime() - lastPoll.getTime() > AGENT_OFFLINE_AFTER_MS,
-    },
+    printer,
   });
 }

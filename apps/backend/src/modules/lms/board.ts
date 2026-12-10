@@ -115,11 +115,16 @@ export function boardColumn(job: BoardRow): string {
     if (job.hold_kind === "lens_not_stocked" || (atReady && job.lens_not_stocked === true)) return "lens_not_stocked";
     if (job.hold_kind === "frame_not_traced" || (atReady && job.frame_traced === false)) return "frame_not_traced";
   }
-  // Cards (spec 3.3, 4.7): the old card of a changed prescription first,
-  // then any printed card to find and shred, then one that never printed.
-  if (job.card_replace) return "replace_card";
-  if (job.card_shred) return "pull_and_shred";
-  if (job.card_not_printed) return "card_not_printed";
+  // Cards (spec 3.3, 4.7), for a job at `ready` only: the old card of a
+  // changed prescription first, then any printed card to find and shred,
+  // then one that never printed. A job already in production stays in its
+  // stage's queue, where the bench works it; the job screen says what is
+  // wrong with its card.
+  if (job.stage === "ready") {
+    if (job.card_replace) return "replace_card";
+    if (job.card_shred) return "pull_and_shred";
+    if (job.card_not_printed) return "card_not_printed";
+  }
   if (job.on_hold) return "on_hold";
   return job.stage ?? "none";
 }

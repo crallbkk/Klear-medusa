@@ -141,7 +141,7 @@ test("re-offered after 2 minutes: prints again", async () => {
   }
 });
 
-test("printer unreachable: first card failed as offline, rest of batch left", async () => {
+test("printer unreachable: no cards are taken, so no attempt is used up (spec 4.5.5)", async () => {
   const be = await fakeBackend();
   try {
     const port = await closedPort();
@@ -155,12 +155,10 @@ test("printer unreachable: first card failed as offline, rest of batch left", as
       log: () => {},
     });
     const r = await agent.runOnce();
-    assert.equal(r.printed, 0);
-    assert.equal(r.failed, 1);
-    const posts = be.state.calls.filter((c) => c.method === "POST");
-    assert.equal(posts.length, 1);
-    assert.equal(posts[0].url, "/lab-print/lprint_a/failed");
-    assert.deepEqual(JSON.parse(posts[0].body), { code: "offline" });
+    assert.equal(r.ok, false);
+    assert.equal(r.offered, 0);
+    // Not even asked: asking claims the cards and records the print.
+    assert.equal(be.state.calls.length, 0);
   } finally {
     await be.close();
   }
@@ -263,4 +261,40 @@ test("config: refuses a short secret, plain http to a remote host, bad PRINTER",
   } catch (err) {
     assert.ok(!err.message.includes(SECRET));
   }
+});
+
+test("after a printer failure the agent does not ask again for a minute", async () => {
+  const be = await fakeBackend();
+  try {
+    be.state.pending = [{ print_id: "lprint_p", card: sampleCard() }];
+    let clock = 1_000_000;
+    const agent = createAgent({
+      api: createApi({ baseUrl: be.state.url, secret: SECRET }),
+      printer: createPrinter(`file:${path.join(dir, "no-such-dir-2", "lp0")}`),
+      log: () => {},
+      now: () => clock,
+    });
+    await agent.runOnce();
+    const asked = () => be.state.calls.filter((c) => c.method === "GET").length;
+    assert.equal(asked(), 1);
+    clock += 30_000;
+    await agent.runOnce();
+    assert.equal(asked(), 1);
+    clock += 31_000;
+    await agent.runOnce();
+    assert.equal(asked(), 2);
+  } finally {
+    await be.close();
+  }
+});
+
+test("a plain file as the printer is refused unless it is a test", () => {
+  const env = {
+    LMS_BASE_URL: "https://api.example.com",
+    LMS_PRINT_AGENT_SECRET: "s".repeat(40),
+    PRINTER: "file:./cards.zpl",
+  };
+  assert.throws(() => loadConfig(env), /PRINT_AGENT_TEST_FILE/);
+  assert.equal(loadConfig({ ...env, PRINT_AGENT_TEST_FILE: "1" }).printer, "file:./cards.zpl");
+  assert.equal(loadConfig({ ...env, PRINTER: "file:/dev/usb/lp0" }).printer, "file:/dev/usb/lp0");
 });

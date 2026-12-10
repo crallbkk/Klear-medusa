@@ -4,7 +4,7 @@ import { Badge, Button, Container, Heading, Text } from "@medusajs/ui";
 import { useQuery } from "@tanstack/react-query";
 import { Link } from "react-router-dom";
 import { sdk } from "../../lib/client";
-import { BOARD_COLUMNS, failureMessage, jobTitle, stageLabel, waited, type QueueJob } from "../../lib/lab";
+import { BOARD_COLUMNS, failureMessage, jobTitle, printerOfflineText, stageLabel, waited, type QueueJob } from "../../lib/lab";
 
 type QueueResponse = {
   jobs: QueueJob[];
@@ -15,9 +15,6 @@ type QueueResponse = {
   printer?: { last_poll_at: string | null; offline: boolean };
 };
 
-/** "03:12", Bangkok time, as the lab reads a clock. */
-const bangkokTime = (iso: string) =>
-  new Date(iso).toLocaleTimeString("en-GB", { timeZone: "Asia/Bangkok", hour: "2-digit", minute: "2-digit" });
 
 /** One job on the board: a link to its screen. */
 const JobRow = ({ job }: { job: QueueJob }) => (
@@ -119,12 +116,10 @@ const LabQueuePage = () => {
           </div>
         )}
 
-        {data?.printer?.offline ? (
+        {printerOfflineText(data?.printer) ? (
           <div className="px-6 py-4">
             <Text size="small" weight="plus" className="text-ui-fg-error">
-              {data.printer.last_poll_at
-                ? `The card printer has been offline since ${bangkokTime(data.printer.last_poll_at)}.`
-                : "The card printer has not connected yet."}
+              {printerOfflineText(data?.printer)}
             </Text>
           </div>
         ) : null}

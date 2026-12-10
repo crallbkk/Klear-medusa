@@ -1,6 +1,5 @@
 import type { MedusaRequest, MedusaResponse } from "@medusajs/framework";
 import { startWarrantyRemake } from "../../../../../modules/lms/rebuild";
-import { queueCardFor } from "../../../../../modules/lms/print-queue";
 import type { ProductionAction } from "../../../../../modules/lms/production";
 import {
   NOT_BUILT,
@@ -66,17 +65,9 @@ export async function POST(req: MedusaRequest, res: MedusaResponse): Promise<voi
       });
       return;
     }
-    // The first card was shredded at Pack: the remake gets a new one (spec
-    // 3.1.6.2). Not on a replay, which queued it the first time. A card
-    // that cannot be queued is not a reason to refuse the remake, which is
-    // recorded: the board shows "Card not printed" and ops can reprint.
-    if (!done.result.replayed) {
-      try {
-        await queueCardFor(req.scope, id, "warranty_remake", null);
-      } catch (err) {
-        console.error(`[admin/lab-jobs/warranty-remake] card not queued for job ${id}`);
-      }
-    }
+    // The first card was shredded at Pack: the print agent's next poll
+    // queues the remake's card (spec 3.1.6.2, `ensureCards`), as for a
+    // remake started on the job screen.
     res.json(resultFor(req, done.result));
   } catch (err) {
     sendProductionError(res, err, "admin/lab-jobs/warranty-remake", id);

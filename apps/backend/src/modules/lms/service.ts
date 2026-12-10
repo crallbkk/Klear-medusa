@@ -23,6 +23,7 @@ import {
 } from "./types";
 import { UnimplementedLabProvider } from "./providers/_unimplemented";
 import { isSubmissionInFlight } from "./rx-retention";
+import { stableJson } from "./stable-json";
 import { projectedState, type ProjectionColumns } from "./projection";
 import { deliverProjection } from "./projection-sender";
 import { lensNotStocked } from "./readiness";
@@ -414,7 +415,10 @@ const PATCHABLE = [
 type Sql = { execute: (sql: string, params?: unknown[]) => Promise<any[]> };
 
 /** Kept as a literal in SQL; must equal `MAX_PRINT_ATTEMPTS` in card.ts. */
-const MAX_PRINT_ATTEMPTS_SQL = 5;
+export const MAX_PRINT_ATTEMPTS_SQL = 5;
+/** `REOFFER_AFTER_MS` in `card.ts` (2 minutes): a sent card not confirmed
+ *  this long is offered again. */
+export const REOFFER_AFTER_MS_SQL = 2 * 60_000;
 
 export type OpenCardRow = {
   id: string;
@@ -424,6 +428,7 @@ export type OpenCardRow = {
   packet_hash: string;
   attempts: number;
   fetched_at: Date | null;
+  on_paper: boolean;
   created_at: Date;
   stage: string | null;
   job_status: string;
@@ -438,7 +443,12 @@ export type CardCandidateRow = {
   id: string;
   frame_product_id: string | null;
   packet_snapshot: Record<string, unknown> | null;
-  cards: Array<{ kind: string; status: string; packet_hash: string }>;
+  cards: Array<{ kind: string; status: string; packet_hash: string; on_paper: boolean }>;
+};
+
+export type WarrantyCandidateRow = {
+  id: string;
+  packet_snapshot: Record<string, unknown> | null;
 };
 
 export type CardFlags = {
@@ -2361,6 +2371,9 @@ class LmsModuleService extends MedusaService({
   }
 
   // ─── Job cards (spec PHASE-1-SPEC.md 3, 4) ─────────────────────────────
+  // Every card time is the backend's clock (`at`), never the database's
+  // now(): they are compared with production events (pack, cancel, shred),
+  // which the backend stamps, and the two clocks can differ by seconds.
   // SQL only. The rules (which card is stale, which job can have one) are
   // in `print-queue.ts`, which also reads the frame's trace slot (Query).
 
@@ -2388,31 +2401,52 @@ class LmsModuleService extends MedusaService({
   }
 
   /**
-   * Cards not yet finished (waiting, fetched, or failed), with what the
-   * staleness rule reads of their job (spec 4.5). Includes the packet, to
-   * hash it; nothing here leaves the server but the verdict.
+   * Cards not yet finished (waiting, fetched, or failed), and printed ones
+   * of a job still at `ready` (the card in the tray, voided if its
+   * prescription changes), with what the staleness rule reads of their job
+   * (spec 4.5). Includes the packet, to hash it; nothing here leaves the
+   * server but the verdict.
    */
   async openCards(): Promise<OpenCardRow[]> {
     return this.sql((em) =>
       em.execute(
-        `select p."id", p."lab_job_id", p."kind", p."status", p."packet_hash", p."attempts", p."fetched_at", p."created_at",
+        `select p."id", p."lab_job_id", p."kind", p."status", p."packet_hash", p."attempts", p."fetched_at", p."on_paper", p."created_at",
                 j."stage", j."status" as "job_status", j."rx_redacted_at", j."on_hold", j."cut_question_pending",
                 j."packet_snapshot", j."frame_product_id"
            from "lab_print" p join "lab_job" j on j."id" = p."lab_job_id"
-          where p."status" in ('waiting', 'fetched', 'failed') and p."deleted_at" is null
+          where (p."status" in ('waiting', 'fetched', 'failed') or (p."status" = 'done' and j."stage" = 'ready'))
+            and p."deleted_at" is null
           order by p."created_at", p."id"`,
       ),
     );
   }
 
-  /** Void these cards; only cards not yet finished change. */
-  async voidCards(ids: string[]): Promise<void> {
+  /**
+   * Close sent cards whose auto or replacement job a person moved on from
+   * `ready` before the agent confirmed them: the card went out and is
+   * presumably the one in the tray, so it is not voided (which would ask
+   * for it to be shredded) but marked done.
+   */
+  async settleCards(ids: string[], at: Date = new Date()): Promise<void> {
     if (ids.length === 0) return;
     await this.sql((em) =>
       em.execute(
-        `update "lab_print" set "status" = 'void', "voided_at" = now(), "updated_at" = now()
-          where "id" in (${ids.map(() => "?").join(", ")}) and "status" in ('waiting', 'fetched', 'failed')`,
-        ids,
+        `update "lab_print" set "status" = 'done', "done_at" = coalesce("done_at", ?), "updated_at" = ?
+          where "id" in (${ids.map(() => "?").join(", ")}) and "status" = 'fetched'`,
+        [at, at, ...ids],
+      ),
+    );
+  }
+
+  /** Void these cards: not yet finished, or printed (a printed card voided
+   *  keeps `on_paper`, so the board asks for it to be found). */
+  async voidCards(ids: string[], at: Date = new Date()): Promise<void> {
+    if (ids.length === 0) return;
+    await this.sql((em) =>
+      em.execute(
+        `update "lab_print" set "status" = 'void', "voided_at" = ?, "updated_at" = ?
+          where "id" in (${ids.map(() => "?").join(", ")}) and "status" in ('waiting', 'fetched', 'failed', 'done')`,
+        [at, at, ...ids],
       ),
     );
   }
@@ -2426,7 +2460,7 @@ class LmsModuleService extends MedusaService({
     return this.sql((em) =>
       em.execute(
         `select j."id", j."frame_product_id", j."packet_snapshot",
-                coalesce((select json_agg(json_build_object('kind', p."kind", 'status', p."status", 'packet_hash', p."packet_hash"))
+                coalesce((select json_agg(json_build_object('kind', p."kind", 'status', p."status", 'packet_hash', p."packet_hash", 'on_paper', p."on_paper"))
                             from "lab_print" p where p."lab_job_id" = j."id" and p."deleted_at" is null), '[]'::json) as "cards"
            from "lab_job" j
           where j."deleted_at" is null and j."stage" = 'ready' and not j."on_hold" and not j."cut_question_pending"
@@ -2437,18 +2471,62 @@ class LmsModuleService extends MedusaService({
   }
 
   /**
-   * Queue a card. "On conflict do nothing": a live card of this kind for
-   * the job already there (a second poll at the same moment) is not an
-   * error, so a race can never make a poll fail (spec 4.5.4). Returns the
-   * new card's id, or null when one was already live.
+   * Jobs in production with a warranty remake started (REMAKE_STARTED from
+   * `labelled` or `delivered`, by any route) and no card for it since
+   * (spec 3.1.6.2): the first card was shredded at Pack. Self-healing: a
+   * card that could not be queued, or was voided while the packet was
+   * unusable, is queued on a later poll once the packet is usable.
    */
-  async queueCard(jobId: string, kind: string, hash: string, reason: string | null = null): Promise<string | null> {
+  async warrantyCandidates(): Promise<WarrantyCandidateRow[]> {
+    return this.sql((em) =>
+      em.execute(
+        `select j."id", j."packet_snapshot"
+           from "lab_job" j
+           join lateral (
+             select max(e."created_at") as "at" from "production_event" e
+              where e."lab_job_id" = j."id" and e."action" = 'REMAKE_STARTED'
+                and e."from_stage" in ('labelled', 'delivered')
+           ) r on r."at" is not null
+          where j."deleted_at" is null
+            and j."stage" in ('ready', 'printed', 'lens_issued', 'sent_to_lab', 'received_from_lab', 'edged', 'mounted', 'qc_failed', 'qc_passed')
+            and j."status" in ('queued', 'submitting', 'submitted') and j."rx_redacted_at" is null
+            and not exists (
+              select 1 from "lab_print" p
+               where p."lab_job_id" = j."id" and p."kind" = 'warranty_remake' and p."deleted_at" is null
+                 and p."created_at" >= r."at" and (p."status" <> 'void' or p."on_paper"))
+          order by r."at", j."id"
+          limit 200`,
+      ),
+    );
+  }
+
+  /**
+   * Queue a card. Any card of the job that failed is closed first: the new
+   * card replaces it, and two cards for one job must never be offered (a
+   * failed card re-claimed beside a live one of its kind would break the
+   * one-live-card rule and every poll after it). "On conflict do nothing":
+   * a live card of this kind already there (a second poll at the same
+   * moment) is not an error, so a race can never make a poll fail (spec
+   * 4.5.4). Returns the new card's id, or null when one was already live.
+   */
+  async queueCard(
+    jobId: string,
+    kind: string,
+    hash: string,
+    reason: string | null = null,
+    requestedBy: string | null = null,
+    at: Date = new Date(),
+  ): Promise<string | null> {
     const id = generateEntityId(undefined, "labprint");
     const rows = await this.sql((em) =>
       em.execute(
-        `insert into "lab_print" ("id", "lab_job_id", "kind", "reprint_reason", "status", "packet_hash")
-         values (?, ?, ?, ?, 'waiting', ?) on conflict do nothing returning "id"`,
-        [id, jobId, kind, reason, hash],
+        `with "closed" as (
+           update "lab_print" set "status" = 'void', "voided_at" = ?, "updated_at" = ?
+            where "lab_job_id" = ? and "status" = 'failed' and "deleted_at" is null returning "id"
+         )
+         insert into "lab_print" ("id", "lab_job_id", "kind", "reprint_reason", "requested_by", "status", "packet_hash", "created_at", "updated_at")
+         values (?, ?, ?, ?, ?, 'waiting', ?, ?, ?) on conflict do nothing returning "id"`,
+        [at, at, jobId, id, jobId, kind, reason, requestedBy, hash, at, at],
       ),
     );
     return rows[0]?.id ?? null;
@@ -2460,34 +2538,61 @@ class LmsModuleService extends MedusaService({
    * under the attempt limit, or fetched and unconfirmed for 2 minutes)
    * moves. False if another poll claimed it, or it was voided or finished.
    */
-  async markCardFetched(id: string): Promise<boolean> {
+  async markCardFetched(id: string, at: Date = new Date()): Promise<boolean> {
+    // Also checked here, in the same statement: the job is not cancelled
+    // and its prescription not blanked (a blanking that landed after the
+    // poll read the packet must not let it out), and no other live card
+    // of the job's kind (a failed card is never re-sent beside one).
     const rows = await this.sql((em) =>
       em.execute(
-        `update "lab_print" set "status" = 'fetched', "fetched_at" = now(), "updated_at" = now()
-          where "id" = ? and (
-            "status" = 'waiting'
-            or ("status" = 'failed' and "attempts" < ${MAX_PRINT_ATTEMPTS_SQL})
-            or ("status" = 'fetched' and "fetched_at" < now() - interval '2 minutes'))
-          returning "id"`,
-        [id],
+        `update "lab_print" p set "status" = 'fetched', "fetched_at" = ?, "on_paper" = true, "updated_at" = ?
+          where p."id" = ? and p."deleted_at" is null and (
+            p."status" = 'waiting'
+            or (p."status" = 'failed' and p."attempts" < ${MAX_PRINT_ATTEMPTS_SQL})
+            or (p."status" = 'fetched' and p."fetched_at" <= ?))
+            and exists (select 1 from "lab_job" j where j."id" = p."lab_job_id"
+                          and j."rx_redacted_at" is null and j."stage" is distinct from 'cancelled')
+            and not exists (select 1 from "lab_print" q where q."lab_job_id" = p."lab_job_id" and q."kind" = p."kind"
+                              and q."id" <> p."id" and q."status" in ('waiting', 'fetched') and q."deleted_at" is null)
+          returning p."id"`,
+        [at, at, id, new Date(at.getTime() - REOFFER_AFTER_MS_SQL)],
       ),
     );
     return rows.length > 0;
   }
 
+  /** A claimed card was not sent after all (its print could not be
+   *  recorded): it is not on paper. Offered again after the re-offer wait. */
+  async unclaimCard(id: string): Promise<void> {
+    await this.sql((em) =>
+      em.execute(`update "lab_print" set "on_paper" = false, "updated_at" = now() where "id" = ? and "status" = 'fetched'`, [id]),
+    );
+  }
+
   /**
    * The agent says a card printed. Idempotent: `done` twice changes nothing
    * more. A card voided after it was fetched stays void, with the time it
-   * printed. Returns false for an unknown id, or one never sent.
+   * printed. The job now has a card on paper, so any older card of it that
+   * failed is closed (no "Card not printed" for it, and it is never sent).
+   * Returns false for an unknown id, or one never sent.
    */
-  async markCardDone(id: string): Promise<boolean> {
+  async markCardDone(id: string, at: Date = new Date()): Promise<boolean> {
     const rows = await this.sql((em) =>
       em.execute(
-        `update "lab_print" set
-            "status" = case when "status" = 'void' then 'void' else 'done' end,
-            "done_at" = coalesce("done_at", now()), "updated_at" = now()
-          where "id" = ? and "fetched_at" is not null and "deleted_at" is null returning "id"`,
-        [id],
+        `with "d" as (
+           update "lab_print" set
+              "status" = case when "status" = 'void' then 'void' else 'done' end,
+              "done_at" = coalesce("done_at", ?), "on_paper" = true, "updated_at" = ?
+            where "id" = ? and "fetched_at" is not null and "deleted_at" is null
+            returning "id", "lab_job_id", "created_at"
+         ), "closed" as (
+           update "lab_print" o set "status" = 'void', "voided_at" = ?, "updated_at" = ?
+             from "d" where o."lab_job_id" = d."lab_job_id" and o."id" <> d."id"
+              and o."status" = 'failed' and o."created_at" <= d."created_at"
+            returning o."id"
+         )
+         select "id" from "d"`,
+        [at, at, id, at, at],
       ),
     );
     return rows.length > 0;
@@ -2498,7 +2603,7 @@ class LmsModuleService extends MedusaService({
   async markCardFailed(id: string, code: string): Promise<boolean> {
     const rows = await this.sql((em) =>
       em.execute(
-        `update "lab_print" set "status" = 'failed', "failure_code" = ?, "attempts" = "attempts" + 1, "updated_at" = now()
+        `update "lab_print" set "status" = 'failed', "failure_code" = ?, "attempts" = "attempts" + 1, "on_paper" = false, "updated_at" = now()
           where "id" = ? and "status" = 'fetched' returning "id"`,
         [code, id],
       ),
@@ -2508,11 +2613,13 @@ class LmsModuleService extends MedusaService({
 
   /**
    * What the board needs to know about each job's cards (spec 3.3, 4.7):
-   *   shred: a printed card must be found and shredded (the job was
-   *     cancelled, or a card was voided after it was sent), and no
-   *     CARD_DESTROYED was recorded since;
-   *   replace: the job at `ready` has a replacement card, and no
-   *     CARD_DESTROYED since it was queued;
+   *   shred: a card that may be on paper (`on_paper`) must be found and
+   *     shredded: the job was cancelled, or the card was voided after it
+   *     was sent; and no CARD_DESTROYED was recorded since. A card sent
+   *     before the job was packed is not counted: Pack shreds it (3.1.6.2);
+   *   replace: the same, for a job at `ready` whose card on paper was
+   *     voided (its prescription changed): the old card in the tray must
+   *     go, the new one says "Replaces earlier card";
    *   not_printed: a card not confirmed 5 minutes after it was queued, or
    *     one that failed 5 times (with its failure code), or a job at
    *     `ready` able to work for 5 minutes with no card at all.
@@ -2538,19 +2645,25 @@ class LmsModuleService extends MedusaService({
            select "lab_job_id", max("created_at") as "at" from "production_event"
             where "action" = 'CANCELLED' and "lab_job_id" in (${ids.map(() => "?").join(", ")})
             group by "lab_job_id"
+         ), packed as (
+           select "lab_job_id", max("created_at") as "at" from "production_event"
+            where "action" = 'PACKED' and "lab_job_id" in (${ids.map(() => "?").join(", ")})
+            group by "lab_job_id"
          )
          select j."id",
            exists (
              select 1 from "lab_print" p
-              where p."lab_job_id" = j."id" and p."fetched_at" is not null and p."deleted_at" is null
+              where p."lab_job_id" = j."id" and p."on_paper" and p."deleted_at" is null
                 and (p."status" = 'void' or j."stage" = 'cancelled')
+                and (k."at" is null or p."fetched_at" > k."at")
                 and (d."at" is null or d."at" < greatest(coalesce(p."voided_at", p."fetched_at"),
                                                          case when j."stage" = 'cancelled' then coalesce(c."at", p."fetched_at") else p."fetched_at" end))
            ) as "shred",
            (j."stage" = 'ready' and exists (
              select 1 from "lab_print" p
-              where p."lab_job_id" = j."id" and p."kind" = 'replacement' and p."status" <> 'void' and p."deleted_at" is null
-                and (d."at" is null or d."at" < p."created_at")
+              where p."lab_job_id" = j."id" and p."on_paper" and p."status" = 'void' and p."deleted_at" is null
+                and (k."at" is null or p."fetched_at" > k."at")
+                and (d."at" is null or d."at" < p."voided_at")
            )) as "replace",
            (j."stage" is distinct from 'cancelled' and not j."on_hold" and not j."cut_question_pending" and (
              exists (
@@ -2569,8 +2682,9 @@ class LmsModuleService extends MedusaService({
            from "lab_job" j
            left join destroyed d on d."lab_job_id" = j."id"
            left join cancelled c on c."lab_job_id" = j."id"
+           left join packed k on k."lab_job_id" = j."id"
           where j."id" in (${ids.map(() => "?").join(", ")})`,
-        [...ids, ...ids, since, since, ...ids],
+        [...ids, ...ids, ...ids, since, since, ...ids],
       ),
     );
     for (const r of rows) {
@@ -2584,23 +2698,52 @@ class LmsModuleService extends MedusaService({
     return out;
   }
 
-  /** Cancelled jobs with a printed card not yet confirmed shredded (spec
-   *  3.3): the queue lists them in "Pull and shred card". */
+  /** Cancelled jobs with a card that may be on paper, not shredded at Pack
+   *  and not yet confirmed shredded (spec 3.3): the queue lists them in
+   *  "Pull and shred card". The most recent first. */
   async cancelledJobsWithCardToShred(): Promise<string[]> {
     const rows: Array<{ id: string }> = await this.sql((em) =>
       em.execute(
         `select j."id" from "lab_job" j
           where j."stage" = 'cancelled' and j."deleted_at" is null
-            and exists (select 1 from "lab_print" p where p."lab_job_id" = j."id" and p."fetched_at" is not null and p."deleted_at" is null)
+            and exists (
+              select 1 from "lab_print" p where p."lab_job_id" = j."id" and p."on_paper" and p."deleted_at" is null
+                and not exists (select 1 from "production_event" k where k."lab_job_id" = j."id" and k."action" = 'PACKED'
+                                  and k."created_at" > p."fetched_at"))
             and not exists (
               select 1 from "production_event" e
                where e."lab_job_id" = j."id" and e."action" = 'CARD_DESTROYED'
                  and e."created_at" > (select max(c."created_at") from "production_event" c
                                         where c."lab_job_id" = j."id" and c."action" = 'CANCELLED'))
+          order by j."stage_since" desc, j."id"
           limit 200`,
       ),
     );
     return rows.map((r) => r.id);
+  }
+
+  /**
+   * After the retention job blanked a prescription, overwrite the packet
+   * hash of every card of that job and void the ones not finished: a
+   * SHA-256 of a low-entropy prescription could be guessed back from the
+   * hash. Run on every retention pass, so a pass that failed midway is
+   * caught up by the next. Returns how many cards changed.
+   */
+  async redactPrintHashes(at: Date = new Date()): Promise<number> {
+    const rows = await this.sql((em) =>
+      em.execute(
+        `update "lab_print" p set
+            "packet_hash" = 'redacted',
+            "status" = case when p."status" in ('waiting', 'fetched', 'failed') then 'void' else p."status" end,
+            "voided_at" = case when p."status" in ('waiting', 'fetched', 'failed') then ?::timestamptz else p."voided_at" end,
+            "updated_at" = ?
+           from "lab_job" j
+          where j."id" = p."lab_job_id" and j."rx_redacted_at" is not null and p."packet_hash" <> 'redacted'
+          returning p."id"`,
+        [at, at],
+      ),
+    );
+    return rows.length;
   }
 
   /** A job's production history, oldest first. */
@@ -2623,21 +2766,6 @@ class LmsModuleService extends MedusaService({
   }
 }
 
-/** JSON with object keys in a fixed order, so equal contents hash equally. */
-function stableJson(value: unknown): string {
-  if (value instanceof Date) return JSON.stringify(value.toISOString());
-  if (Array.isArray(value)) return `[${value.map(stableJson).join(",")}]`;
-  if (value && typeof value === "object") {
-    const o = value as Record<string, unknown>;
-    // A key whose value is undefined is the same request as no key at all.
-    return `{${Object.keys(o)
-      .filter((k) => o[k] !== undefined)
-      .sort()
-      .map((k) => `${JSON.stringify(k)}:${stableJson(o[k])}`)
-      .join(",")}}`;
-  }
-  return JSON.stringify(value) ?? "null";
-}
 
 function productionState(row: Record<string, unknown>): LabJobProductionState {
   return {

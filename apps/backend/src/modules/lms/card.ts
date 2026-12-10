@@ -1,4 +1,5 @@
 import { createHash } from "crypto";
+import { stableJson } from "./stable-json";
 import { EYES, lensFieldsOf, type Eye } from "./lens-sku";
 
 /**
@@ -61,30 +62,16 @@ export type Card = {
   lens_line: string;
 };
 
-/** Canonical JSON: object keys sorted, so equal packets hash equally. */
-function canonical(value: unknown): string {
-  if (value instanceof Date) return JSON.stringify(value.toISOString());
-  if (Array.isArray(value)) return `[${value.map(canonical).join(",")}]`;
-  if (value && typeof value === "object") {
-    const o = value as Record<string, unknown>;
-    return `{${Object.keys(o)
-      .filter((k) => o[k] !== undefined)
-      .sort()
-      .map((k) => `${JSON.stringify(k)}:${canonical(o[k])}`)
-      .join(",")}}`;
-  }
-  return JSON.stringify(value) ?? "null";
-}
-
 /**
  * SHA-256 of the stored packet in canonical form, leaving out
  * `submitted_at` (set to the time of each build, so a Retry that changes
- * nothing else must not void a good card). One-way; never the
- * prescription on its own.
+ * nothing else must not void a good card). Once the retention job blanks
+ * the prescription it also overwrites this (`redactPrintHashes`): a hash of
+ * a low-entropy prescription could be guessed back from it.
  */
 export function packetHash(packet: Record<string, unknown> | null | undefined): string {
   const { submitted_at: _ignored, ...rest } = (packet ?? {}) as Record<string, unknown>;
-  return createHash("sha256").update(canonical(rest)).digest("hex");
+  return createHash("sha256").update(stableJson(rest)).digest("hex");
 }
 
 const signed = (v: number): string => `${v > 0 ? "+" : ""}${v.toFixed(2)}`;

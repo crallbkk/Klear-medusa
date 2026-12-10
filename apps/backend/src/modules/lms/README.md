@@ -395,10 +395,29 @@ unusable, job cancelled, or an `auto`/`replacement` card whose job left
 that can have one (`ensureCards`: packet usable, lens stocked, frame
 traced, not held), and claims each card it sends in one atomic update.
 `lab_print` stores no card content and no SKU, only a SHA-256 of the
-packet (less `submitted_at`) to bind the card to it. Printing records
-`PACKET_PRINTED` and leaves the job at `ready`: nothing reaches the
-customer until Pick. The board shows "Replace card", "Pull and shred
-card" and "Card not printed", and says when the printer went offline.
+packet (less `submitted_at`) to bind the card to it; the retention job
+overwrites it with `redacted` once the prescription is blanked
+(`redactPrintHashes`, every pass), and a card is never claimed for a
+blanked or cancelled job. Printing records `PACKET_PRINTED` and leaves the
+job at `ready`: nothing reaches the customer until Pick.
+
+`on_paper` says whether a card may exist on paper: set when it is sent,
+cleared when the agent reports it failed. "Pull and shred card" and
+"Replace card" go by it, so nobody hunts for a card that never printed,
+and a card sent before Pack (which shreds it) is not counted. A new card
+closes the job's failed ones; a printed card closes older failed ones. A
+sent card whose job a person moved on from `ready` is closed as printed,
+not voided. A warranty remake (REMAKE_STARTED from `labelled` or
+`delivered`, by any route) gets its card on the next poll. A reprint keeps
+who asked for it (`requested_by`). Card times are the backend's clock, like
+production events, never the database's.
+
+The board shows "Replace card", "Pull and shred card" and "Card not
+printed" for a job at `ready` (a job in production stays in its stage's
+queue; its job screen says what is wrong with its card), and every lab
+screen says when the printer went offline. The agent asks for cards only
+while its printer is ready, and pauses a minute after a printer failure,
+so a short paper-out does not use up a card's 5 attempts.
 
 **A deliberate change to the packet rule:** a look at a prescription is
 recorded against a person, **or against the print agent** (system actor
