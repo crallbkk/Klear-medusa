@@ -20,6 +20,19 @@ export type ReprintReason = (typeof REPRINT_REASONS)[number];
 export const FAILURE_CODES = ["paper_out", "offline", "other"] as const;
 export type FailureCode = (typeof FAILURE_CODES)[number];
 
+/** Stages at which a lost or damaged card can be printed again (spec 3.1.6.3). */
+export const REPRINT_STAGES: ReadonlySet<string> = new Set([
+  "ready",
+  "printed",
+  "lens_issued",
+  "sent_to_lab",
+  "received_from_lab",
+  "edged",
+  "mounted",
+  "qc_failed",
+  "qc_passed",
+]);
+
 /** Times a failed card is offered again before it waits for a person (4.5.5). */
 export const MAX_PRINT_ATTEMPTS = 5;
 /** A fetched card not confirmed within this is offered again (4.7). */

@@ -92,6 +92,8 @@ export function productionSuite(service: LmsModuleService): void {
         await expect(service.listProductionEvents({})).resolves.toEqual([]);
         await expect(service.listLabUsages({})).resolves.toEqual([]);
         await expect(service.listLabCosts({})).resolves.toEqual([]);
+        await expect(service.listLabPrints({})).resolves.toEqual([]);
+        await expect(service.listLabPrintAgents({})).resolves.toEqual([]);
       });
 
       it("gives jobs that existed before production a starting stage and the event that explains it", async () => {

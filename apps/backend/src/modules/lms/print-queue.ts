@@ -104,6 +104,8 @@ export async function pendingCards(
   const frames = await framesOf(container, ready.map((c) => c.frame_product_id ?? "").filter(Boolean));
   const out: Array<{ print_id: string; card: Card }> = [];
   for (const c of ready) {
+    // Claim first: a second poll at the same moment gets nothing for it.
+    if (!(await lms.markCardFetched(c.id))) continue;
     try {
       // The same key on a re-offer: the print is recorded once (4.6).
       await lms.applyProductionAction({
@@ -116,9 +118,9 @@ export async function pendingCards(
       // Not recorded, so not sent. Logged by id and kind only.
       const kind = err instanceof ProductionError ? err.code : err instanceof Error ? err.name : "unknown";
       console.error(`[lab-print] card ${c.id} for job ${c.lab_job_id} not recorded: ${kind}`);
+      // Claimed but not sent: offered again after the re-offer wait.
       continue;
     }
-    if (!(await lms.markCardFetched(c.id))) continue;
     const frame = c.frame_product_id ? frames.get(c.frame_product_id) : undefined;
     out.push({
       print_id: c.id,

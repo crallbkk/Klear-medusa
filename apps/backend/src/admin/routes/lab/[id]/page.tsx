@@ -43,7 +43,15 @@ import {
 } from "../../../lib/lab";
 
 type JobResponse = {
-  job: LabJob & { rx_redacted_at?: string | null; next_issue_reason?: string };
+  job: LabJob & {
+    rx_redacted_at?: string | null;
+    next_issue_reason?: string;
+    // The job card (spec 3.3, 4.7).
+    card_shred?: boolean;
+    card_replace?: boolean;
+    card_not_printed?: boolean;
+    card_failure_code?: string | null;
+  };
   events: LabEvent[];
   costs: LabCost[];
   actions: {
@@ -55,6 +63,8 @@ type JobResponse = {
     warranty_remake: boolean;
     /** Quotes the writer would let this person write off. */
     write_off: string[];
+    /** A lost or damaged card can be printed again (spec 4.8). */
+    reprint?: boolean;
   };
   vendors: string[];
 };
@@ -376,6 +386,15 @@ const JobScreen = ({ id }: { id: string }) => {
       setForm(step);
       return;
     }
+    if (action === "CARD_DESTROYED") {
+      const sure = await prompt({
+        title: "The card was shredded?",
+        description: "The card carries a prescription. Confirm only once it has gone through the shredder.",
+        confirmText: "Yes, shredded",
+        cancelText: "Cancel",
+      });
+      if (!sure) return;
+    }
     if (action === "LENS_CUT_CONFIRMED") {
       const sure = await prompt({
         title: "The lens was cut?",
@@ -472,6 +491,20 @@ const JobScreen = ({ id }: { id: string }) => {
     onSuccess: () => {
       setShown(null);
       toast.success("The packet was rebuilt from the new prescription. The job is back at Ready.");
+      return reload();
+    },
+    onError: (err) => {
+      toast.error(failureMessage(err));
+      return reload();
+    },
+  });
+
+  const reprint = useMutation({
+    mutationFn: (reason: "lost" | "damaged") =>
+      sdk.client.fetch<{ queued: boolean }>(`/admin/lab-jobs/${id}/reprint`, { method: "POST", body: { reason } }),
+    onSuccess: (result) => {
+      if (result.queued) toast.success("A new card will print in a few seconds.");
+      else toast.info("A reprint for this job is already waiting for the printer.");
       return reload();
     },
     onError: (err) => {
@@ -589,6 +622,26 @@ const JobScreen = ({ id }: { id: string }) => {
             </Text>
           </div>
         ) : null}
+        {job.card_replace ? (
+          <div className="px-6 py-4">
+            <Text size="small" leading="compact" weight="plus" className="text-ui-fg-error">
+              The prescription changed. Find the old card and shred it; the new card says "Replaces earlier card".
+            </Text>
+          </div>
+        ) : job.card_shred ? (
+          <div className="px-6 py-4">
+            <Text size="small" leading="compact" weight="plus" className="text-ui-fg-error">
+              A card for this job may have printed and must not be used: find it and shred it.
+            </Text>
+          </div>
+        ) : null}
+        {job.card_not_printed ? (
+          <div className="px-6 py-4">
+            <Text size="small" leading="compact" weight="plus">
+              Card not printed{job.card_failure_code ? ` (${job.card_failure_code.replace(/_/g, " ")})` : ""}. Check the printer, or reprint the card.
+            </Text>
+          </div>
+        ) : null}
         {(job.status === "failed" || job.status === "pending_rx") && job.last_error ? (
           <div className="px-6 py-4">
             <Text size="small" leading="compact" className="text-ui-fg-subtle">
@@ -641,6 +694,16 @@ const JobScreen = ({ id }: { id: string }) => {
             >
               Start warranty remake
             </Button>
+          ) : null}
+          {actions.reprint ? (
+            <>
+              <Button size="small" variant="secondary" disabled={busy || reprint.isPending} onClick={() => reprint.mutate("lost")}>
+                Reprint card: lost
+              </Button>
+              <Button size="small" variant="secondary" disabled={busy || reprint.isPending} onClick={() => reprint.mutate("damaged")}>
+                Reprint card: damaged
+              </Button>
+            </>
           ) : null}
           {actions.retry ? (
             <Button

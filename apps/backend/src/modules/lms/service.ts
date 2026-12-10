@@ -2454,13 +2454,21 @@ class LmsModuleService extends MedusaService({
     return rows[0]?.id ?? null;
   }
 
-  /** Mark a card as sent to the agent now. False if it was voided or
-   *  finished meanwhile. */
+  /**
+   * Claim a card for this poll: mark it sent now. Atomic, so two polls at
+   * once cannot both send it: only a card still due (waiting, failed
+   * under the attempt limit, or fetched and unconfirmed for 2 minutes)
+   * moves. False if another poll claimed it, or it was voided or finished.
+   */
   async markCardFetched(id: string): Promise<boolean> {
     const rows = await this.sql((em) =>
       em.execute(
         `update "lab_print" set "status" = 'fetched', "fetched_at" = now(), "updated_at" = now()
-          where "id" = ? and "status" in ('waiting', 'fetched', 'failed') returning "id"`,
+          where "id" = ? and (
+            "status" = 'waiting'
+            or ("status" = 'failed' and "attempts" < ${MAX_PRINT_ATTEMPTS_SQL})
+            or ("status" = 'fetched' and "fetched_at" < now() - interval '2 minutes'))
+          returning "id"`,
         [id],
       ),
     );

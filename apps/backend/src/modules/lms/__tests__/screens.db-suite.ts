@@ -260,6 +260,9 @@ export function screensSuite(service: LmsModuleService): void {
         for (const action of ACTIONS) {
           if (SYSTEM_ONLY_ACTIONS.has(action) || action.startsWith("PACKET_")) continue;
           if (NEEDS_OTHER_ROWS.has(action)) continue;
+          // Offered by the job route only while the board flags a card
+          // (spec 3.3); the card DB tests cover it.
+          if (action === "CARD_DESTROYED") continue;
           const [row] = await put();
           let accepted = true;
           try {

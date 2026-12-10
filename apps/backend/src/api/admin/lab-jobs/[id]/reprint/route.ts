@@ -2,22 +2,9 @@ import type { MedusaRequest, MedusaResponse } from "@medusajs/framework";
 import { LMS_MODULE } from "../../../../../modules/lms/service";
 import type LmsModuleService from "../../../../../modules/lms/service";
 import { packetProblem } from "../../../../../modules/lms/board";
-import { REPRINT_REASONS } from "../../../../../modules/lms/card";
+import { REPRINT_REASONS, REPRINT_STAGES } from "../../../../../modules/lms/card";
 import { queueCardFor } from "../../../../../modules/lms/print-queue";
 import { actorOf, sendProductionError } from "../../production-http";
-
-/** Stages at which a lost or damaged card can be printed again (spec 3.1.6.3). */
-const REPRINT_STAGES = new Set([
-  "ready",
-  "printed",
-  "lens_issued",
-  "sent_to_lab",
-  "received_from_lab",
-  "edged",
-  "mounted",
-  "qc_failed",
-  "qc_passed",
-]);
 
 /**
  * POST /admin/lab-jobs/[id]/reprint `{ reason }`: queue a new card for a

@@ -376,11 +376,35 @@ so it will be a button.
 | `GET /admin/lab-jobs`, `GET /admin/lab-jobs/:id` | Jobs, as before, now WITHOUT the packet | `lab_job:read` |
 | `GET /admin/lab-jobs/:id/production` | A job's state, history and outside-lab quotes, the steps it offers now, and the outside labs already used | `lab_job:read` |
 | `POST /admin/lab-jobs/:id/packet` | Shows the packet (the prescription) and records who looked, before it is returned. Adds the computed `lens` per eye and the frame's `edger_trace_slot` (null: none) | `lab_job:read` |
-| `POST /admin/lab-jobs/:id/actions` | Records one step the lab took | `lab_job:update` |
+| `POST /admin/lab-jobs/:id/actions` | Records one step the lab took (including `CARD_DESTROYED`, a card shredded) | `lab_job:update` |
+| `POST /admin/lab-jobs/:id/reprint` | Queue a new job card for a lost or damaged one, `{ reason: "lost" \| "damaged" }`, from `ready` to QC | `lab_job:update` |
 | `POST /admin/lab-jobs/:id/ops-actions` | Hold and release; an outside lab's invoice; writing off a lab quote | `lab_job_ops:update` |
 | `POST /admin/lab-jobs/:id/rx-changed` | A changed prescription on a job in production | `lab_job_ops:update` |
 | `POST /admin/lab-jobs/:id/retry` | Rebuild a packet, as before | `lab_job_ops:update` |
 | `POST /admin/lab-jobs/:id/warranty-remake` | Fetch the prescription back into a labelled or delivered job's packet and start a remake | `lab_job_ops:update` |
+
+**Job cards** (spec PHASE-1-SPEC.md 3, 4). The print agent (`apps/print-agent`,
+a small Node service on the lab computer) polls three routes outside
+`/admin`, with their own bearer secret `LMS_PRINT_AGENT_SECRET` (unset or
+short answers 503; no other secret opens them): `GET /lab-print/pending`
+(up to 20 cards, built from the current packet), `POST
+/lab-print/:id/done` and `POST /lab-print/:id/failed` (`paper_out`,
+`offline` or `other`). Each poll voids stale cards (packet changed,
+unusable, job cancelled, or an `auto`/`replacement` card whose job left
+`ready`), queues a first or replacement card for every job at `ready`
+that can have one (`ensureCards`: packet usable, lens stocked, frame
+traced, not held), and claims each card it sends in one atomic update.
+`lab_print` stores no card content and no SKU, only a SHA-256 of the
+packet (less `submitted_at`) to bind the card to it. Printing records
+`PACKET_PRINTED` and leaves the job at `ready`: nothing reaches the
+customer until Pick. The board shows "Replace card", "Pull and shred
+card" and "Card not printed", and says when the printer went offline.
+
+**A deliberate change to the packet rule:** a look at a prescription is
+recorded against a person, **or against the print agent** (system actor
+`print-agent`, key `print:<card id>`) for a card it was sent. The record is
+made before the card's content leaves the server, once per card however
+often it is offered again.
 
 **Readiness holds** (spec PHASE-1-SPEC.md 2.3.5, 2.5). The scheduled job
 `src/jobs/lab-readiness.ts` runs every minute. A job at `ready` whose lens
