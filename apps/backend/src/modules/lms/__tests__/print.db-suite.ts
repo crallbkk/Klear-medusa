@@ -615,6 +615,8 @@ export function printSuite(service: LmsModuleService): void {
       expect(await service.markCardFailed(card.print_id, "paper_out")).toBe(true);
       expect((await cardsOf(jobId))[0].status).toBe("void");
       expect(await flagsOf(jobId)).toMatchObject({ card_shred: false });
+      // A replayed report changes nothing.
+      expect(await service.markCardFailed(card.print_id, "paper_out")).toBe(false);
     });
 
     it("a card shredded after a prescription change is not asked for again when the job is cancelled", async () => {
@@ -656,6 +658,18 @@ export function printSuite(service: LmsModuleService): void {
       expect(await service.cancelledJobsWithCardToShred()).toContain(jobId);
       await apply(jobId, "CARD_DESTROYED");
       expect(await service.cancelledJobsWithCardToShred()).not.toContain(jobId);
+    });
+
+    it("a job sent back to ready after Pack with the same packet gets a first card again: Pack shredded the old one", async () => {
+      const jobId = await readyJob();
+      const [first] = mine(await poll(), jobId);
+      await service.markCardDone(first.print_id);
+      await moveTo(jobId, "qc_passed");
+      await apply(jobId, "PACKED");
+      // As RX_CHANGED from packed whose rebuild gives the same packet.
+      await moveTo(jobId, "ready");
+      const sent = mine(await poll(), jobId);
+      expect(sent.map((c) => [c.card.kind, c.card.replaces_earlier])).toEqual([["auto", false]]);
     });
 
     it("tells the board when the agent last asked for work", async () => {

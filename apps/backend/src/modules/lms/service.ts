@@ -453,7 +453,8 @@ export type CardCandidateRow = {
   id: string;
   frame_product_id: string | null;
   packet_snapshot: Record<string, unknown> | null;
-  cards: Array<{ kind: string; status: string; packet_hash: string; on_paper: boolean }>;
+  /** `packed_out`: printed before the job was last packed, so Pack shredded it. */
+  cards: Array<{ kind: string; status: string; packet_hash: string; on_paper: boolean; packed_out: boolean }>;
 };
 
 export type WarrantyCandidateRow = {
@@ -2488,7 +2489,9 @@ class LmsModuleService extends MedusaService({
     return this.sql((em) =>
       em.execute(
         `select j."id", j."frame_product_id", j."packet_snapshot",
-                coalesce((select json_agg(json_build_object('kind', p."kind", 'status', p."status", 'packet_hash', p."packet_hash", 'on_paper', p."on_paper"))
+                coalesce((select json_agg(json_build_object('kind', p."kind", 'status', p."status", 'packet_hash', p."packet_hash", 'on_paper', p."on_paper",
+                                   'packed_out', exists (select 1 from "production_event" k where k."lab_job_id" = j."id" and k."action" = 'PACKED'
+                                                           and k."created_at" > coalesce(p."done_at", p."fetched_at"))))
                             from "lab_print" p where p."lab_job_id" = j."id" and p."deleted_at" is null), '[]'::json) as "cards"
            from "lab_job" j
           where j."deleted_at" is null and j."stage" = 'ready' and not j."on_hold" and not j."cut_question_pending"
@@ -2685,7 +2688,10 @@ class LmsModuleService extends MedusaService({
         `update "lab_print" set "status" = case when "status" = 'void' then 'void' else 'failed' end, "failure_code" = ?,
             "attempts" = "attempts" + (case when ? = 'other' then 1 else 0 end),
             "failures" = "failures" + 1, "on_paper" = ("sends" > "failures" + 1), "updated_at" = ?
-          where "id" = ? and ("status" = 'fetched' or ("status" = 'void' and "fetched_at" is not null and "done_at" is null))
+          -- On a void card, once: voidCards sets updated_at = voided_at, and
+          -- this report moves updated_at (a replayed report changes nothing).
+          where "id" = ? and ("status" = 'fetched'
+                              or ("status" = 'void' and "fetched_at" is not null and "done_at" is null and "updated_at" = "voided_at"))
           returning "id"`,
         [code, code, at, id],
       ),
@@ -2767,7 +2773,8 @@ class LmsModuleService extends MedusaService({
                                    and p."status" in ('waiting', 'fetched', 'failed', 'done')
                                    -- A printed card of this packet still counts (RX_CHANGED that
                                    -- rebuilt the same packet: the card in the tray is good).
-                                   and (p."created_at" >= j."stage_since" or p."status" = 'done')))
+                                   and (p."created_at" >= j."stage_since"
+                                        or (p."status" = 'done' and (k."at" is null or coalesce(p."done_at", p."fetched_at") > k."at")))))
            )) as "not_printed",
            (select p."failure_code" from "lab_print" p
              where p."lab_job_id" = j."id" and p."status" = 'failed' and p."deleted_at" is null

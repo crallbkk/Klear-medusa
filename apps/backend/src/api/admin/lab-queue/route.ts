@@ -63,7 +63,10 @@ export async function GET(req: MedusaRequest, res: MedusaResponse): Promise<void
   }
   const printer = await printerState(lms, now);
   const jobs = listed.map((job) => {
-    const row = { ...job, ...(ready.get(job.id) ?? {}), ...(cards.get(job.id) ?? {}) };
+    // A cancelled or delivered job is listed only for a card to shred: if
+    // its flags could not be read, it still shows there.
+    const fallback = toShred.includes(job.id) && !cards.has(job.id) ? { card_shred: true } : {};
+    const row = { ...job, ...(ready.get(job.id) ?? {}), ...fallback, ...(cards.get(job.id) ?? {}) };
     const { lens_not_stocked: _l, frame_traced: _f, ...shown } = row;
     return { ...shown, column: boardColumn(row), overdue: isOverdue(row, now) };
   });

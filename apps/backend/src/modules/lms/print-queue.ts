@@ -117,7 +117,8 @@ export async function ensureCards(container: MedusaContainer): Promise<number> {
     const hash = packetHash(c.packet_snapshot);
     // A card on its way (a reprint at ready) is the job's card.
     if (c.cards.some((card) => card.status === "waiting" || card.status === "fetched")) return false;
-    return !c.cards.some((card) => card.packet_hash === hash && card.status !== "void");
+    // A card printed before the job was last packed was shredded at Pack.
+    return !c.cards.some((card) => card.packet_hash === hash && card.status !== "void" && !card.packed_out);
   });
   if (needing.length > 0) {
     const frames = await framesOf(container, needing.map((c) => c.frame_product_id ?? "").filter(Boolean));
@@ -126,7 +127,7 @@ export async function ensureCards(container: MedusaContainer): Promise<number> {
       // readiness hold deals with it, and no card prints.
       if (lensNotStocked(c.packet_snapshot)) continue;
       if (!c.frame_product_id || frames.get(c.frame_product_id)?.slot == null) continue;
-      const hadCard = c.cards.some((card) => card.on_paper);
+      const hadCard = c.cards.some((card) => card.on_paper && !card.packed_out);
       // One job's failure never stops the cards of the others (4.5.4).
       try {
         const id = await lms.queueCard(c.id, hadCard ? "replacement" : "auto", packetHash(c.packet_snapshot));
@@ -203,6 +204,23 @@ export async function pendingCards(
   const frames = await framesOf(container, ready.map((c) => c.frame_product_id ?? "").filter(Boolean));
   const out: Array<{ print_id: string; card: Card }> = [];
   for (const c of ready) {
+    const frame = c.frame_product_id ? frames.get(c.frame_product_id) : undefined;
+    // Built before the claim: a card that cannot be built is never claimed
+    // or recorded, and never stops the batch.
+    let card: Card;
+    try {
+      card = buildCard({
+        jobId: c.lab_job_id,
+        kind: c.kind as PrintKind,
+        packet: c.packet_snapshot ?? {},
+        traceSlot: frame?.slot ?? null,
+        frameName: frame?.name ?? null,
+        now,
+      });
+    } catch (err) {
+      console.error(`[lab-print] card ${c.id} for job ${c.lab_job_id} not built: ${err instanceof Error ? err.name : "unknown"}`);
+      continue;
+    }
     // Claim first: a second poll at the same moment gets nothing for it.
     // One card's failure never stops the batch (spec 4.5.4).
     let claimed = false;
@@ -229,18 +247,7 @@ export async function pendingCards(
       }
       continue;
     }
-    const frame = c.frame_product_id ? frames.get(c.frame_product_id) : undefined;
-    out.push({
-      print_id: c.id,
-      card: buildCard({
-        jobId: c.lab_job_id,
-        kind: c.kind as PrintKind,
-        packet: c.packet_snapshot ?? {},
-        traceSlot: frame?.slot ?? null,
-        frameName: frame?.name ?? null,
-        now,
-      }),
-    });
+    out.push({ print_id: c.id, card });
   }
   return out;
 }

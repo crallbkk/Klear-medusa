@@ -6,7 +6,7 @@ import os from "node:os";
 import path from "node:path";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { createApi } from "../src/api.js";
-import { createPrinter, PrinterError } from "../src/printer.js";
+import { createPrinter, parseHostStatus, PrinterError } from "../src/printer.js";
 import { createAgent, isDevicePath, loadConfig } from "../src/main.js";
 import { sampleCard } from "./fixtures.js";
 
@@ -417,5 +417,31 @@ test("a send that failed before the printer connection opened is reported offlin
     assert.deepEqual(posts, [["/lab-print/lprint_c1/failed", "offline"]]);
   } finally {
     await be.close();
+  }
+});
+
+test("reads paper out, paused, head open and ribbon out from a Zebra ~HS answer", () => {
+  const s1 = (b, c) => `\x02030,${b},${c},1245,000,0,0,0,000,0,0,0\x03\r\n`;
+  const s2 = (o, p) => `\x02001,0,${o},${p},0,2,4,0,00000000,1,000\x03\r\n`;
+  assert.equal(parseHostStatus(""), null);
+  assert.deepEqual(parseHostStatus(s1(0, 0) + s2(0, 0)), { paperOut: false, paused: false, headUp: false, ribbonOut: false });
+  assert.equal(parseHostStatus(s1(1, 0)).paperOut, true);
+  assert.equal(parseHostStatus(s1(0, 1)).paused, true);
+  assert.equal(parseHostStatus(s1(0, 0) + s2(1, 0)).headUp, true);
+  assert.equal(parseHostStatus(s1(0, 0) + s2(0, 1)).ribbonOut, true);
+  // String 1 only (the rest did not arrive in time): read what is there.
+  assert.equal(parseHostStatus(s1(0, 1)).headUp, false);
+});
+
+test("a paused TCP printer is not sent the card: the check reports it offline", async () => {
+  const server = net.createServer((sock) => {
+    sock.on("data", () => sock.write(`\x02030,0,1,1245,000,0,0,0,000,0,0,0\x03\r\n\x02001,0,0,0,0,2,4,0,00000000,1,000\x03\r\n`));
+  });
+  await new Promise((r) => server.listen(0, "127.0.0.1", r));
+  try {
+    const printer = createPrinter(`tcp://127.0.0.1:${server.address().port}`);
+    await assert.rejects(printer.checkReady(), (e) => e instanceof PrinterError && e.code === "offline" && e.kind === "paused");
+  } finally {
+    server.close();
   }
 });

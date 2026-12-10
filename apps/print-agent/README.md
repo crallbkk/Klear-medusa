@@ -141,8 +141,12 @@ against a local fake backend and a temp-file printer.
 ## Limits
 
 1. A raw TCP or USB write that succeeds means the printer took the bytes,
-   not that the label came out. Paper out is only caught on printers that
-   answer `~HS`. On others the label waits in the printer until paper is
-   loaded, and the card is already marked done.
+   not that the label came out. Paper out, a paused printer, an open head
+   and ribbon out are only caught on a `tcp://` printer that answers
+   `~HS`: the agent then sends nothing and the board shows the printer
+   offline after 5 minutes. A `file:` (USB) printer is never asked, so
+   there the label waits in the printer until it is fixed, and the card
+   is already marked done. Use `tcp://` where the printer has a network
+   port.
 2. A label is only as correct as the card the backend sends: the agent
    computes nothing, it prints what it is given.

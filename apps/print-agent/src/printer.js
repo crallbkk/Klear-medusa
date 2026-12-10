@@ -110,18 +110,34 @@ function queryTcpStatus({ host, port }, timeoutMs) {
       socket.destroy();
       err ? reject(err) : resolve(value);
     };
-    const timer = setTimeout(() => finish(null, null), timeoutMs);
+    // On timeout, whatever arrived (string 1 only, or nothing).
+    const timer = setTimeout(() => finish(null, parseHostStatus(buf)), timeoutMs);
     socket.on("error", (err) => finish(classifyNet(err)));
     socket.on("connect", () => socket.write("~HS"));
     socket.on("data", (chunk) => {
       buf += chunk.toString("latin1");
-      const m = buf.match(/\x02([^\x03]*)\x03/);
-      if (!m) return;
-      // String 1: aaa,b,c,... b = paper out flag, c = pause flag.
-      const fields = m[1].split(",");
-      finish(null, { paperOut: fields[1] === "1", paused: fields[2] === "1" });
+      // Strings 1 and 2 carry the flags read; string 3 is not needed.
+      if ((buf.match(/\x02[^\x03]*\x03/g) ?? []).length >= 2) finish(null, parseHostStatus(buf));
     });
   });
+}
+
+/**
+ * The flags of a Zebra ~HS answer, or null if none arrived. String 1:
+ * aaa,b,c,... (b paper out, c paused). String 2: mmm,n,o,p,... (o head
+ * up, p ribbon out). A paused printer or one with its head open still
+ * takes the label into its buffer and prints nothing.
+ */
+export function parseHostStatus(buf) {
+  const strings = [...buf.matchAll(/\x02([^\x03]*)\x03/g)].map((m) => m[1].split(","));
+  if (strings.length === 0) return null;
+  const [one, two] = strings;
+  return {
+    paperOut: one[1] === "1",
+    paused: one[2] === "1",
+    headUp: two?.[2] === "1",
+    ribbonOut: two?.[3] === "1",
+  };
 }
 
 function withTimeout(promise, ms, onTimeout) {
@@ -151,6 +167,11 @@ export function createPrinter(spec, opts = {}) {
       if (target.kind !== "tcp") return;
       const status = await queryTcpStatus(target, statusTimeoutMs);
       if (status?.paperOut) throw new PrinterError("paper_out", "paper_out");
+      // It would take the label and print nothing: the card would be
+      // reported printed. Treated as offline (not the card's fault).
+      if (status?.paused) throw new PrinterError("offline", "paused");
+      if (status?.headUp) throw new PrinterError("offline", "head_open");
+      if (status?.ribbonOut) throw new PrinterError("offline", "ribbon_out");
     },
 
     /** Send one label. Resolves once the bytes are handed to the printer. */

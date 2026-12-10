@@ -115,6 +115,22 @@ describe("GET /admin/lab-queue", () => {
     expect(body.truncated).toBe(false);
   });
 
+  it("keeps a cancelled job listed for its card in Pull and shred when the card flags cannot be read", async () => {
+    jest.spyOn(console, "error").mockImplementation(() => {});
+    const lms = {
+      listQueue: jest.fn().mockResolvedValue([
+        { id: "gone", stage: "cancelled", status: "cancelled", on_hold: false, cut_question_pending: false, stage_since: new Date() },
+      ]),
+      cancelledJobsWithCardToShred: jest.fn().mockResolvedValue(["gone"]),
+      cardFlagsOf: jest.fn().mockRejectedValue(new Error("boom")),
+      printAgentLastPoll: jest.fn().mockResolvedValue(new Date()),
+    };
+    const res = makeRes();
+    await call(queue, makeReq(lms), res);
+    expect(res.json.mock.calls[0][0].jobs.map((j: { column: string }) => j.column)).toEqual(["pull_and_shred"]);
+    (console.error as jest.Mock).mockRestore();
+  });
+
   it("still answers when the cancelled jobs' cards cannot be read, and says when the printer is offline", async () => {
     jest.spyOn(console, "error").mockImplementation(() => {});
     const lastPoll = new Date(Date.now() - 10 * 60_000);
