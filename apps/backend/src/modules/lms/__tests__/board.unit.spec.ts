@@ -367,6 +367,8 @@ describe("card columns (spec 3.3, 4.7)", () => {
   it("a cancelled job is shown only while its card must be shredded", () => {
     expect(boardColumn(job({ stage: "cancelled", status: "cancelled", card_shred: true }))).toBe("pull_and_shred");
     expect(boardColumn(job({ stage: "cancelled", status: "cancelled" }))).toBe("cancelled");
+    // A card printed after Pack whose job was then delivered.
+    expect(boardColumn(job({ stage: "delivered", card_shred: true }))).toBe("pull_and_shred");
   });
 
   it("a job in production stays in its stage's queue whatever its card flags say", () => {

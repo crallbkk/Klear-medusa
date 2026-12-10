@@ -25,6 +25,8 @@ PrivateTmp=true
 # A file: printer path outside /dev needs to be listed here, e.g.
 # ReadWritePaths=/var/lib/klear-print
 DevicePolicy=closed
+# Must name the printer's device: check with `ls /dev/usb/` and edit if it
+# is not lp0, or every card is reported offline.
 DeviceAllow=/dev/usb/lp0 rw
 
 [Install]

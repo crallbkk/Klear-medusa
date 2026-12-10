@@ -16,17 +16,23 @@ Node 20 or later. No dependencies, no build step.
    (`src/printer.js`), then `POST /lab-print/:print_id/done`.
 3. If printing fails it sends `POST /lab-print/:print_id/failed` with
    `{"code": "paper_out" | "offline" | "other"}`. An unreachable printer
-   (connection refused, timeout, missing device) is `offline`; the rest of
-   the batch waits for the next poll. A card the agent cannot read is
-   `other` and is not printed.
+   (connection refused or timed out before it opened, missing device) is
+   `offline`. On `offline` or `paper_out` the rest of the batch is reported
+   failed with the same code and the agent does not ask for cards for 60
+   seconds. A send that may have reached the printer (a write that timed
+   out, a connection that broke after it opened) is not reported: the
+   card may still print, and the backend offers it again after 2 minutes.
+   A card the agent cannot read is `other` and is not printed.
 4. On a network printer that answers the Zebra `~HS` status query, a
-   paper-out printer is reported as `paper_out` before sending. Printers
-   that do not answer are just sent the label.
+   paper-out printer is reported as `paper_out` before sending, and the
+   agent does not poll while the printer says it is out of paper (the
+   board shows the printer offline after 5 minutes). Printers that do not
+   answer are just sent the label.
 5. If the backend is down or answers with an error, the agent logs it and
    tries again at the next poll. The loop never stops on an error.
-6. A card printed in this run and offered again within 2 minutes (its
-   `done` did not reach the backend) is not printed again: the agent
-   re-sends `done`. Offered again after 2 minutes, it prints.
+6. A card printed in this run and offered again (its `done` did not
+   reach the backend) is not printed again for 20 minutes: the agent
+   re-sends `done`. After that it would print again.
 7. `SIGTERM` / `SIGINT` (Ctrl+C, which NSSM sends): the agent finishes the
    card in hand and exits.
 

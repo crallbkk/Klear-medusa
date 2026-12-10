@@ -104,8 +104,9 @@ export type BoardRow = {
  */
 export function boardColumn(job: BoardRow): string {
   if (job.cut_question_pending) return "question";
-  // A cancelled job is on the board only for its printed card (spec 3.3).
-  if (job.stage === "cancelled" && job.card_shred) return "pull_and_shred";
+  // A cancelled or delivered job is on the board only for a printed card
+  // to shred (spec 3.3).
+  if ((job.stage === "cancelled" || job.stage === "delivered") && job.card_shred) return "pull_and_shred";
   const notStarted = job.stage === null || job.stage === "ready";
   if (notStarted && job.status === "failed") return "packet_failed";
   if (notStarted && job.status === "pending_rx") return "waiting_rx";

@@ -598,6 +598,66 @@ export function printSuite(service: LmsModuleService): void {
       expect(await flagsOf(jobId)).toMatchObject({ card_shred: false, card_replace: false });
     });
 
+    it("two cards of a job left sent together never lock each other: one is offered again (round-5 major)", async () => {
+      const jobId = await readyJob();
+      await ensureCards(container());
+      await queueCardFor(container(), jobId, "reprint", "lost", "u");
+      await sql(`update lab_print set status = 'fetched', sends = 1, on_paper = true, fetched_at = now() - interval '3 minutes' where lab_job_id = $1`, [jobId]);
+      expect(mine(await poll(), jobId)).toHaveLength(1);
+    });
+
+    it("a send reported failed after its card was voided clears 'may be on paper': nothing to shred", async () => {
+      const jobId = await readyJob();
+      const [card] = mine(await poll(), jobId);
+      await service.applyProductionAction({ job_id: jobId, action: "CANCELLED", idempotency_key: `cancel-v:${jobId}`, actor: { type: "system", id: "t" } });
+      await sweepCards(service, new Date());
+      expect(await flagsOf(jobId)).toMatchObject({ card_shred: true });
+      expect(await service.markCardFailed(card.print_id, "paper_out")).toBe(true);
+      expect((await cardsOf(jobId))[0].status).toBe("void");
+      expect(await flagsOf(jobId)).toMatchObject({ card_shred: false });
+    });
+
+    it("a card shredded after a prescription change is not asked for again when the job is cancelled", async () => {
+      const jobId = await readyJob();
+      const [a] = mine(await poll(), jobId);
+      await service.markCardDone(a.print_id);
+      await sql(`update lab_job set status = 'pending_rx' where id = $1`, [jobId]);
+      await sql(`update lab_job set status = 'queued', packet_snapshot = jsonb_set(packet_snapshot, '{prescription,pd_left}', '30') where id = $1`, [jobId]);
+      await sweepCards(service, new Date());
+      expect(await flagsOf(jobId)).toMatchObject({ card_replace: true });
+      await apply(jobId, "CARD_DESTROYED");
+      await service.applyProductionAction({ job_id: jobId, action: "CANCELLED", idempotency_key: `cancel-s:${jobId}`, actor: { type: "system", id: "t" } });
+      await sweepCards(service, new Date());
+      expect(await flagsOf(jobId)).toMatchObject({ card_shred: false });
+      expect(await service.cancelledJobsWithCardToShred()).not.toContain(jobId);
+    });
+
+    it("a second done after Pack leaves a printed card done", async () => {
+      const jobId = await readyJob();
+      const [card] = mine(await poll(), jobId);
+      await service.markCardDone(card.print_id);
+      await moveTo(jobId, "qc_passed");
+      await apply(jobId, "PACKED");
+      await service.markCardDone(card.print_id);
+      expect((await cardsOf(jobId))[0].status).toBe("done");
+      expect(await flagsOf(jobId)).toMatchObject({ card_shred: false });
+    });
+
+    it("a card printed after Pack keeps its delivered job on the board until shredded", async () => {
+      const jobId = await readyJob();
+      const [first] = mine(await poll(), jobId);
+      await service.markCardDone(first.print_id);
+      await moveTo(jobId, "qc_passed");
+      await queueCardFor(container(), jobId, "reprint", "damaged", "u");
+      const [r] = mine(await poll(), jobId);
+      await apply(jobId, "PACKED");
+      await service.markCardDone(r.print_id);
+      await moveTo(jobId, "delivered");
+      expect(await service.cancelledJobsWithCardToShred()).toContain(jobId);
+      await apply(jobId, "CARD_DESTROYED");
+      expect(await service.cancelledJobsWithCardToShred()).not.toContain(jobId);
+    });
+
     it("tells the board when the agent last asked for work", async () => {
       await poll();
       const last = await service.printAgentLastPoll();

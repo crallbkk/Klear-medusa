@@ -26,7 +26,23 @@ export type LabJob = {
   updated_at?: string;
 };
 
-export type QueueJob = LabJob & { column: string; overdue: boolean };
+export type QueueJob = LabJob & {
+  column: string;
+  overdue: boolean;
+  card_shred?: boolean;
+  card_replace?: boolean;
+  card_not_printed?: boolean;
+};
+
+/** A card warning for a job the board keeps in its stage's column (a job
+ *  in production): the column itself says it at `ready`. */
+export function cardBadge(job: QueueJob): string | null {
+  if (job.column === "replace_card" || job.column === "pull_and_shred" || job.column === "card_not_printed") return null;
+  if (job.card_replace) return "Replace card";
+  if (job.card_shred) return "Shred card";
+  if (job.card_not_printed) return "Card not printed";
+  return null;
+}
 
 export type LabEvent = {
   id: string;

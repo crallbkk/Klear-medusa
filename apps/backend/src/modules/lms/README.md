@@ -419,7 +419,10 @@ card was sent and became wrong (voided, or its job cancelled). One card of
 a job is out at a time, whatever its kind; a failed card steps aside for a
 waiting reprint, and one of the same packet that may be in the tray is
 closed as printed. A card whose `done` lands for a packed job is voided,
-so the job asks for it to be shredded. A card sent 10 times with no report
+so the job asks for it to be shredded: a delivered or cancelled job stays
+on the board in "Pull and shred card" until CARD_DESTROYED, and a job in
+production carries a card badge in its stage's column. A sent card blocks
+the job's other cards only while it waits for its report (2 minutes). A card sent 10 times with no report
 is moved to failed by the sweep. The agent does not report a send that
 timed out (the printer may still print it): the card stays on paper and
 is offered again after the wait. A claim checks, in the same statement, that the job

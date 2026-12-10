@@ -384,7 +384,7 @@ test("a send that timed out is not reported (it may still print); the rest of th
       kind: "fake",
       checkReady: async () => {},
       send: async () => {
-        throw new PrinterError("offline", "timeout");
+        throw new PrinterError("offline", "timeout", true);
       },
     };
     const agent = createAgent({ api: createApi({ baseUrl: be.state.url, secret: SECRET }), printer, log: () => {} });
@@ -395,6 +395,26 @@ test("a send that timed out is not reported (it may still print); the rest of th
     await agent.runOnce();
     const posts = be.state.calls.filter((c) => c.method === "POST").map((c) => c.url);
     assert.deepEqual(posts, ["/lab-print/lprint_t2/failed"]);
+  } finally {
+    await be.close();
+  }
+});
+
+test("a send that failed before the printer connection opened is reported offline", async () => {
+  const be = await fakeBackend();
+  try {
+    const printer = {
+      kind: "fake",
+      checkReady: async () => {},
+      send: async () => {
+        throw new PrinterError("offline", "connect_timeout");
+      },
+    };
+    const agent = createAgent({ api: createApi({ baseUrl: be.state.url, secret: SECRET }), printer, log: () => {} });
+    be.state.pending = [{ print_id: "lprint_c1", card: sampleCard() }];
+    await agent.runOnce();
+    const posts = be.state.calls.filter((c) => c.method === "POST").map((c) => [c.url, JSON.parse(c.body).code]);
+    assert.deepEqual(posts, [["/lab-print/lprint_c1/failed", "offline"]]);
   } finally {
     await be.close();
   }

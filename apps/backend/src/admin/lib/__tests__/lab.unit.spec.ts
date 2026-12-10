@@ -4,6 +4,7 @@ import {
   BOARD_COLUMNS,
   bahtToSatang,
   buildDetail,
+  cardBadge,
   eventSummary,
   failureMessage,
   formatBaht,
@@ -432,5 +433,19 @@ describe("a packet on the screen", () => {
     expect(packetIsCurrent(null, { updated_at: stamp }, true)).toBe(false);
     expect(packetIsCurrent(stamp, {}, true)).toBe(false);
     expect(packetIsCurrent("nonsense", { updated_at: "nonsense" }, true)).toBe(false);
+  });
+});
+
+describe("cardBadge", () => {
+  const q = (over: object) => ({ id: "j", status: "submitted", stage: "packed", stage_version: 1, remake_count: 0, on_hold: false, cut_question_pending: false, column: "packed", overdue: false, ...over });
+  it("warns on a job in production, where the column does not", () => {
+    expect(cardBadge(q({ card_shred: true }))).toBe("Shred card");
+    expect(cardBadge(q({ card_replace: true, card_shred: true }))).toBe("Replace card");
+    expect(cardBadge(q({ stage: "edged", column: "edged", card_not_printed: true }))).toBe("Card not printed");
+    expect(cardBadge(q({}))).toBeNull();
+  });
+  it("says nothing where the column already says it", () => {
+    expect(cardBadge(q({ column: "pull_and_shred", card_shred: true }))).toBeNull();
+    expect(cardBadge(q({ column: "card_not_printed", card_not_printed: true }))).toBeNull();
   });
 });

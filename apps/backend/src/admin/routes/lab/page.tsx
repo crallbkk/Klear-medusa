@@ -4,7 +4,7 @@ import { Badge, Button, Container, Heading, Text } from "@medusajs/ui";
 import { useQuery } from "@tanstack/react-query";
 import { Link } from "react-router-dom";
 import { sdk } from "../../lib/client";
-import { BOARD_COLUMNS, failureMessage, jobTitle, printerOfflineText, stageLabel, waited, type QueueJob } from "../../lib/lab";
+import { BOARD_COLUMNS, cardBadge, failureMessage, jobTitle, printerOfflineText, stageLabel, waited, type QueueJob } from "../../lib/lab";
 
 type QueueResponse = {
   jobs: QueueJob[];
@@ -44,6 +44,11 @@ const JobRow = ({ job }: { job: QueueJob }) => (
           ) : null}
         </div>
         <div className="flex shrink-0 items-center gap-2">
+          {cardBadge(job) ? (
+            <Badge size="2xsmall" color="red">
+              {cardBadge(job)}
+            </Badge>
+          ) : null}
           {job.overdue ? (
             <Badge size="2xsmall" color="red">
               Overdue

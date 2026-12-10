@@ -191,7 +191,7 @@ export function createAgent({ api, printer, log, now = Date.now }) {
         const code = err instanceof PrinterError ? err.code : "other";
         counts.failed += 1;
         log("print_failed", { print_id: id, code, kind: err instanceof PrinterError ? err.kind : "unknown" });
-        if (err instanceof PrinterError && err.kind === "timeout") {
+        if (err instanceof PrinterError && err.maybeSent) {
           // The data may still reach the printer (a write that outlives its
           // timeout, bytes the kernel delivers after the socket closes):
           // not reported, so the card stays "may be on paper" and is

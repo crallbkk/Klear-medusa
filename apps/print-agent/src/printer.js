@@ -4,12 +4,19 @@ import { promises as fs } from "node:fs";
 
 /** A printer failure carrying one of the backend's codes. */
 export class PrinterError extends Error {
-  /** @param {"paper_out"|"offline"|"other"} code */
-  constructor(code, kind) {
+  /**
+   * @param {"paper_out"|"offline"|"other"} code
+   * @param {string} kind
+   * @param {boolean} [maybeSent] some of the card may have reached the
+   *   printer (a write that timed out, a connection that broke after it
+   *   opened): the card may still print.
+   */
+  constructor(code, kind, maybeSent = false) {
     super(`printer ${code} (${kind})`);
     this.name = "PrinterError";
     this.code = code;
     this.kind = kind; // short error kind for logs, e.g. ECONNREFUSED
+    this.maybeSent = maybeSent;
   }
 }
 
@@ -59,6 +66,7 @@ function classifyNet(err) {
 function sendTcp({ host, port }, data, timeoutMs) {
   return new Promise((resolve, reject) => {
     let settled = false;
+    let connected = false;
     const socket = net.connect({ host, port });
     const finish = (err) => {
       if (settled) return;
@@ -67,9 +75,18 @@ function sendTcp({ host, port }, data, timeoutMs) {
       socket.destroy();
       err ? reject(err) : resolve();
     };
-    const timer = setTimeout(() => finish(new PrinterError("offline", "timeout")), timeoutMs);
-    socket.on("error", (err) => finish(classifyNet(err)));
+    // Before the connection opened nothing was sent: offline. After, the
+    // bytes may be at the printer.
+    const timer = setTimeout(
+      () => finish(connected ? new PrinterError("offline", "timeout", true) : new PrinterError("offline", "connect_timeout")),
+      timeoutMs,
+    );
+    socket.on("error", (err) => {
+      const e = classifyNet(err);
+      finish(connected ? new PrinterError(e.code, e.kind, true) : e);
+    });
     socket.on("connect", () => {
+      connected = true;
       socket.end(data, () => finish());
     });
   });
@@ -146,7 +163,7 @@ export function createPrinter(spec, opts = {}) {
         await withTimeout(
           fs.writeFile(target.path, data, { flag: "a" }),
           timeoutMs,
-          () => new PrinterError("offline", "timeout"),
+          () => new PrinterError("offline", "timeout", true),
         );
       } catch (err) {
         if (err instanceof PrinterError) throw err;
