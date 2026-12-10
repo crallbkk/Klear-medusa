@@ -432,6 +432,9 @@ export type OpenCardRow = {
   created_at: Date;
   stage: string | null;
   job_status: string;
+  /** The job row's `updated_at` as read: the claim checks it is unchanged,
+   *  so a packet stored or blanked since this read is never sent. */
+  job_updated_at: Date;
   rx_redacted_at: Date | null;
   on_hold: boolean;
   cut_question_pending: boolean;
@@ -2411,7 +2414,8 @@ class LmsModuleService extends MedusaService({
     return this.sql((em) =>
       em.execute(
         `select p."id", p."lab_job_id", p."kind", p."status", p."packet_hash", p."attempts", p."fetched_at", p."on_paper", p."created_at",
-                j."stage", j."status" as "job_status", j."rx_redacted_at", j."on_hold", j."cut_question_pending",
+                j."stage", j."status" as "job_status", j."updated_at" as "job_updated_at",
+                j."rx_redacted_at", j."on_hold", j."cut_question_pending",
                 j."packet_snapshot", j."frame_product_id"
            from "lab_print" p join "lab_job" j on j."id" = p."lab_job_id"
           where (p."status" in ('waiting', 'fetched', 'failed') or (p."status" = 'done' and j."stage" = 'ready'))
@@ -2432,7 +2436,7 @@ class LmsModuleService extends MedusaService({
     await this.sql((em) =>
       em.execute(
         `update "lab_print" set "status" = 'done', "done_at" = coalesce("done_at", ?), "updated_at" = ?
-          where "id" in (${ids.map(() => "?").join(", ")}) and "status" = 'fetched'`,
+          where "id" in (${ids.map(() => "?").join(", ")}) and "status" = 'fetched' and "on_paper"`,
         [at, at, ...ids],
       ),
     );
@@ -2472,8 +2476,9 @@ class LmsModuleService extends MedusaService({
 
   /**
    * Jobs in production with a warranty remake started (REMAKE_STARTED from
-   * `labelled` or `delivered`, by any route) and no card for it since
-   * (spec 3.1.6.2): the first card was shredded at Pack. Self-healing: a
+   * `labelled` or `delivered`, by any route) and no card of any kind since
+   * (spec 3.1.6.2; a reprint pressed for the remake is its card): the
+   * first card was shredded at Pack. Self-healing: a
    * card that could not be queued, or was voided while the packet was
    * unusable, is queued on a later poll once the packet is usable.
    */
@@ -2492,7 +2497,7 @@ class LmsModuleService extends MedusaService({
             and j."status" in ('queued', 'submitting', 'submitted') and j."rx_redacted_at" is null
             and not exists (
               select 1 from "lab_print" p
-               where p."lab_job_id" = j."id" and p."kind" = 'warranty_remake' and p."deleted_at" is null
+               where p."lab_job_id" = j."id" and p."deleted_at" is null
                  and p."created_at" >= r."at" and (p."status" <> 'void' or p."on_paper"))
           order by r."at", j."id"
           limit 200`,
@@ -2525,8 +2530,10 @@ class LmsModuleService extends MedusaService({
             where "lab_job_id" = ? and "status" = 'failed' and "deleted_at" is null returning "id"
          )
          insert into "lab_print" ("id", "lab_job_id", "kind", "reprint_reason", "requested_by", "status", "packet_hash", "created_at", "updated_at")
-         values (?, ?, ?, ?, ?, 'waiting', ?, ?, ?) on conflict do nothing returning "id"`,
-        [at, at, jobId, id, jobId, kind, reason, requestedBy, hash, at, at],
+         select ?, ?, ?, ?, ?, 'waiting', ?, ?, ?
+          where exists (select 1 from "lab_job" j where j."id" = ? and j."rx_redacted_at" is null)
+         on conflict do nothing returning "id"`,
+        [at, at, jobId, id, jobId, kind, reason, requestedBy, hash, at, at, jobId],
       ),
     );
     return rows[0]?.id ?? null;
@@ -2538,34 +2545,42 @@ class LmsModuleService extends MedusaService({
    * under the attempt limit, or fetched and unconfirmed for 2 minutes)
    * moves. False if another poll claimed it, or it was voided or finished.
    */
-  async markCardFetched(id: string, at: Date = new Date()): Promise<boolean> {
-    // Also checked here, in the same statement: the job is not cancelled
-    // and its prescription not blanked (a blanking that landed after the
-    // poll read the packet must not let it out), and no other live card
-    // of the job's kind (a failed card is never re-sent beside one).
+  async markCardFetched(id: string, jobUpdatedAt: Date, at: Date = new Date()): Promise<boolean> {
+    // Also checked here, in the same statement: the job row is as the poll
+    // read it (`updated_at`: a packet stored, changed or blanked since must
+    // not go out as read), its packet usable, the job not cancelled, and no
+    // other live card of the job's kind (a failed card is never re-sent
+    // beside one).
     const rows = await this.sql((em) =>
       em.execute(
-        `update "lab_print" p set "status" = 'fetched', "fetched_at" = ?, "on_paper" = true, "updated_at" = ?
+        `update "lab_print" p set "status" = 'fetched', "fetched_at" = ?, "sends" = p."sends" + 1, "on_paper" = true, "updated_at" = ?
           where p."id" = ? and p."deleted_at" is null and (
             p."status" = 'waiting'
             or (p."status" = 'failed' and p."attempts" < ${MAX_PRINT_ATTEMPTS_SQL})
             or (p."status" = 'fetched' and p."fetched_at" <= ?))
             and exists (select 1 from "lab_job" j where j."id" = p."lab_job_id"
+                          and date_trunc('milliseconds', j."updated_at") = ?
+                          and j."status" in ('queued', 'submitting', 'submitted')
                           and j."rx_redacted_at" is null and j."stage" is distinct from 'cancelled')
             and not exists (select 1 from "lab_print" q where q."lab_job_id" = p."lab_job_id" and q."kind" = p."kind"
                               and q."id" <> p."id" and q."status" in ('waiting', 'fetched') and q."deleted_at" is null)
           returning p."id"`,
-        [at, at, id, new Date(at.getTime() - REOFFER_AFTER_MS_SQL)],
+        [at, at, id, new Date(at.getTime() - REOFFER_AFTER_MS_SQL), jobUpdatedAt],
       ),
     );
     return rows.length > 0;
   }
 
   /** A claimed card was not sent after all (its print could not be
-   *  recorded): it is not on paper. Offered again after the re-offer wait. */
-  async unclaimCard(id: string): Promise<void> {
+   *  recorded): this send does not count, and the card is on paper only if
+   *  an earlier send may have printed. Offered again after the wait. */
+  async unclaimCard(id: string, at: Date = new Date()): Promise<void> {
     await this.sql((em) =>
-      em.execute(`update "lab_print" set "on_paper" = false, "updated_at" = now() where "id" = ? and "status" = 'fetched'`, [id]),
+      em.execute(
+        `update "lab_print" set "sends" = greatest("sends" - 1, 0), "on_paper" = (greatest("sends" - 1, 0) > "failures"), "updated_at" = ?
+          where "id" = ? and "status" = 'fetched'`,
+        [at, id],
+      ),
     );
   }
 
@@ -2598,14 +2613,21 @@ class LmsModuleService extends MedusaService({
     return rows.length > 0;
   }
 
-  /** The agent says a card did not print. Only a fetched card can fail;
-   *  returns false otherwise. */
-  async markCardFailed(id: string, code: string): Promise<boolean> {
+  /**
+   * The agent says a send did not print. Only a fetched card can fail;
+   * returns false otherwise. The card stays "may be on paper" if an
+   * earlier send may have printed (its `done` lost). Only `other` counts
+   * toward the 5 attempts: a printer offline or out of paper is not the
+   * card's fault, and it prints once the printer is back (spec 4.5.5).
+   */
+  async markCardFailed(id: string, code: string, at: Date = new Date()): Promise<boolean> {
     const rows = await this.sql((em) =>
       em.execute(
-        `update "lab_print" set "status" = 'failed', "failure_code" = ?, "attempts" = "attempts" + 1, "on_paper" = false, "updated_at" = now()
+        `update "lab_print" set "status" = 'failed', "failure_code" = ?,
+            "attempts" = "attempts" + (case when ? = 'other' then 1 else 0 end),
+            "failures" = "failures" + 1, "on_paper" = ("sends" > "failures" + 1), "updated_at" = ?
           where "id" = ? and "status" = 'fetched' returning "id"`,
-        [code, id],
+        [code, code, at, id],
       ),
     );
     return rows.length > 0;

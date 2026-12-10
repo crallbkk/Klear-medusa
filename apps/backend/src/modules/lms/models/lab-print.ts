@@ -25,8 +25,14 @@ const LabPrint = model
     // waiting | fetched | done | failed | void
     status: model.text().default("waiting"),
     packet_hash: model.text(),
-    // How many times the agent reported this card failed (spec 4.5.5).
+    // Failures that count toward the 5 (spec 4.5.5): code `other` only. A
+    // printer offline or out of paper is not the card's fault; the agent
+    // does not ask for cards while its printer is down.
     attempts: model.number().default(0),
+    // Times the card was sent, and times the agent said a send did not
+    // print: it may be on paper while sends > failures.
+    sends: model.number().default(0),
+    failures: model.number().default(0),
     fetched_at: model.dateTime().nullable(),
     done_at: model.dateTime().nullable(),
     voided_at: model.dateTime().nullable(),

@@ -7,7 +7,7 @@ import path from "node:path";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { createApi } from "../src/api.js";
 import { createPrinter } from "../src/printer.js";
-import { createAgent, loadConfig } from "../src/main.js";
+import { createAgent, isDevicePath, loadConfig } from "../src/main.js";
 import { sampleCard } from "./fixtures.js";
 
 const SECRET = "s".repeat(24) + "-test-secret-0123456789";
@@ -297,4 +297,44 @@ test("a plain file as the printer is refused unless it is a test", () => {
   assert.throws(() => loadConfig(env), /PRINT_AGENT_TEST_FILE/);
   assert.equal(loadConfig({ ...env, PRINT_AGENT_TEST_FILE: "1" }).printer, "file:./cards.zpl");
   assert.equal(loadConfig({ ...env, PRINTER: "file:/dev/usb/lp0" }).printer, "file:/dev/usb/lp0");
+});
+
+test("when the printer fails mid-batch, the cards not printed are reported failed, not left as sent", async () => {
+  const be = await fakeBackend();
+  try {
+    be.state.pending = [
+      { print_id: "lprint_1", card: sampleCard() },
+      { print_id: "lprint_2", card: sampleCard() },
+      { print_id: "lprint_3", card: sampleCard() },
+    ];
+    const agent = createAgent({
+      api: createApi({ baseUrl: be.state.url, secret: SECRET }),
+      printer: createPrinter(`file:${path.join(dir, "no-such-dir-3", "lp0")}`),
+      log: () => {},
+    });
+    await agent.runOnce();
+    const posts = be.state.calls.filter((c) => c.method === "POST").map((c) => [c.url, JSON.parse(c.body).code]);
+    assert.deepEqual(posts, [
+      ["/lab-print/lprint_1/failed", "offline"],
+      ["/lab-print/lprint_2/failed", "offline"],
+      ["/lab-print/lprint_3/failed", "offline"],
+    ]);
+  } finally {
+    await be.close();
+  }
+});
+
+test("a device path must really be under /dev, not /dev/shm, and a character device", () => {
+  const chr = () => ({ isCharacterDevice: () => true });
+  const plain = () => ({ isCharacterDevice: () => false });
+  const missing = () => {
+    throw Object.assign(new Error("nope"), { code: "ENOENT" });
+  };
+  assert.equal(isDevicePath("/dev/usb/lp0", chr), true);
+  assert.equal(isDevicePath("/dev/usb/lp0", missing), true);
+  assert.equal(isDevicePath("/dev/usb/lp0", plain), false);
+  assert.equal(isDevicePath("/dev/../tmp/x", missing), false);
+  assert.equal(isDevicePath("/dev/shm/cards.zpl", missing), false);
+  assert.equal(isDevicePath("C:/x", missing), false);
+  assert.equal(isDevicePath("./cards.zpl", missing), false);
 });

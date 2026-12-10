@@ -94,6 +94,7 @@ const open = (over: Partial<OpenCardRow>): OpenCardRow => ({
   created_at: new Date("2026-12-10T00:00:00Z"),
   stage: "ready",
   job_status: "queued",
+  job_updated_at: new Date("2026-12-10T00:00:00Z"),
   rx_redacted_at: null,
   on_hold: false,
   cut_question_pending: false,
@@ -103,14 +104,29 @@ const open = (over: Partial<OpenCardRow>): OpenCardRow => ({
 });
 
 describe("which card is sent (spec 4.5)", () => {
-  it("voids a card whose packet changed, is unusable, or whose job was cancelled", () => {
+  it("voids a card whose packet changed or was blanked, or whose job was cancelled", () => {
     expect(staleReason(open({}))).toBeNull();
     expect(staleReason(open({ packet_snapshot: { ...PACKET, prescription: { ...RX, pd_left: 30 } } }))).toBe("packet changed");
     // A rebuild that only moves submitted_at does not void a good card.
     expect(staleReason(open({ packet_snapshot: { ...PACKET, submitted_at: "2026-12-12T00:00:00Z" } }))).toBeNull();
-    expect(staleReason(open({ job_status: "pending_rx" }))).toBe("packet not usable");
-    expect(staleReason(open({ rx_redacted_at: new Date() }))).toBe("packet not usable");
+    expect(staleReason(open({ rx_redacted_at: new Date() }))).toBe("prescription blanked");
     expect(staleReason(open({ stage: "cancelled" }))).toBe("job cancelled");
+  });
+
+  it("holds back, never voids, a card whose packet only failed to hand off or waits for a changed prescription", () => {
+    for (const job_status of ["failed", "pending_rx"]) {
+      for (const status of ["waiting", "fetched", "done"]) {
+        expect(staleReason(open({ job_status, status }))).toBeNull();
+        expect(heldBack(open({ job_status, status }))).toBe(true);
+      }
+    }
+  });
+
+  it("voids a printed card in the tray only for a changed packet", () => {
+    expect(staleReason(open({ status: "done" }))).toBeNull();
+    expect(staleReason(open({ status: "done", packet_snapshot: { ...PACKET, prescription: { ...RX, pd_left: 30 } } }))).toBe(
+      "packet changed",
+    );
   });
 
   it("voids an auto or replacement card once the job left ready, never a reprint or a warranty remake", () => {
@@ -121,11 +137,13 @@ describe("which card is sent (spec 4.5)", () => {
   });
 
   it("closes a sent card as printed when its job moved on, and voids every other stale card", () => {
-    expect(settles({ status: "fetched" }, "job left ready")).toBe(true);
-    expect(settles({ status: "waiting" }, "job left ready")).toBe(false);
-    expect(settles({ status: "failed" }, "job left ready")).toBe(false);
-    expect(settles({ status: "fetched" }, "packet changed")).toBe(false);
-    expect(settles({ status: "fetched" }, "job cancelled")).toBe(false);
+    expect(settles({ status: "fetched", on_paper: true }, "job left ready")).toBe(true);
+    // Claimed but never sent (its print could not be recorded): not in any tray.
+    expect(settles({ status: "fetched", on_paper: false }, "job left ready")).toBe(false);
+    expect(settles({ status: "waiting", on_paper: false }, "job left ready")).toBe(false);
+    expect(settles({ status: "failed", on_paper: false }, "job left ready")).toBe(false);
+    expect(settles({ status: "fetched", on_paper: true }, "packet changed")).toBe(false);
+    expect(settles({ status: "fetched", on_paper: true }, "job cancelled")).toBe(false);
   });
 
   it("holds a card back while the job is held or a question is open", () => {

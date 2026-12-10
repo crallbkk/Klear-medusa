@@ -1,6 +1,8 @@
 // The print agent loop. Logs print ids, counts and error kinds only: never
 // the secret, never card content (cards carry prescriptions).
 import { pathToFileURL } from "node:url";
+import fs from "node:fs";
+import path from "node:path";
 import { createApi } from "./api.js";
 import { createPrinter, parsePrinter, PrinterError } from "./printer.js";
 import { renderCard, CardError } from "./zpl.js";
@@ -30,7 +32,7 @@ export function loadConfig(env = process.env) {
   const target = parsePrinter(env.PRINTER); // throws a message naming PRINTER
   // A plain file keeps every card it is sent, prescriptions included: for
   // testing only, never left on in the lab by mistake.
-  if (target.kind === "file" && !/^\/dev\//.test(target.path) && env.PRINT_AGENT_TEST_FILE !== "1") {
+  if (target.kind === "file" && env.PRINT_AGENT_TEST_FILE !== "1" && !isDevicePath(target.path)) {
     throw new Error("PRINTER=file: must name a device such as /dev/usb/lp0 (a plain file needs PRINT_AGENT_TEST_FILE=1, for testing only)");
   }
   const pollRaw = env.POLL_SECONDS ?? "10";
@@ -44,6 +46,24 @@ export function loadConfig(env = process.env) {
     printer: env.PRINTER,
     pollMs: Math.round(poll * 1000),
   };
+}
+
+/**
+ * A printer device on Linux: under /dev once `..` is resolved, not the
+ * /dev/shm memory filesystem, and a character device if it exists now (a
+ * USB printer not plugged in yet may not).
+ */
+export function isDevicePath(p, stat = (q) => fs.statSync(q)) {
+  if (!p.startsWith("/")) return false;
+  const norm = path.posix.normalize(p);
+  if (!norm.startsWith("/dev/") || norm.startsWith("/dev/shm/")) return false;
+  let st;
+  try {
+    st = stat(norm);
+  } catch {
+    return true;
+  }
+  return st.isCharacterDevice();
 }
 
 /** One JSON line a log entry. Callers pass only ids, counts and kinds. */
@@ -116,8 +136,20 @@ export function createAgent({ api, printer, log, now = Date.now }) {
     counts.offered = items.length;
     forget();
 
-    for (const item of items) {
-      if (signal?.aborted) break;
+    // Cards taken but not printed are reported failed, so none is left
+    // counted as on paper (spec 4.5.5): stopping, or the printer failing.
+    const giveBack = async (from, code) => {
+      for (const rest of items.slice(from)) {
+        if (typeof rest?.print_id === "string" && rest.print_id) await report(rest.print_id, "failed", code);
+      }
+    };
+
+    for (let i = 0; i < items.length; i++) {
+      const item = items[i];
+      if (signal?.aborted) {
+        await giveBack(i, "offline");
+        break;
+      }
       const id = typeof item?.print_id === "string" ? item.print_id : "";
       if (!id) {
         counts.skipped += 1;
@@ -157,6 +189,7 @@ export function createAgent({ api, printer, log, now = Date.now }) {
         // fail the same way. Stop, and do not ask again for a minute.
         if (code === "offline" || code === "paper_out") {
           pausedUntil = now() + PRINTER_PAUSE_MS;
+          await giveBack(i + 1, code);
           break;
         }
         continue;

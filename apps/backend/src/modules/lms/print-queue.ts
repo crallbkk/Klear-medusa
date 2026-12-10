@@ -40,11 +40,20 @@ export async function printerState(
   };
 }
 
-/** Why a card must not be sent, ever again (spec 4.5.1, 4.5.3), or null. */
+/**
+ * Why a card must not be sent, ever again (spec 4.5.1, 4.5.3), or null.
+ * A packet that is only failing to hand off, or waiting for a changed
+ * prescription, does not make a card stale: it is held back (`heldBack`),
+ * so a Retry of the same packet finds its card still good. It goes stale
+ * once the stored packet differs, or the prescription is blanked.
+ */
 export function staleReason(card: OpenCardRow): string | null {
   if (card.stage === "cancelled") return "job cancelled";
-  if (packetProblem({ status: card.job_status, rx_redacted_at: card.rx_redacted_at })) return "packet not usable";
+  if (card.rx_redacted_at) return "prescription blanked";
   if (packetHash(card.packet_snapshot) !== card.packet_hash) return "packet changed";
+  // A printed card in the tray of a job at `ready`: only a changed packet
+  // makes it wrong.
+  if (card.status === "done") return null;
   // An auto or replacement card is for a job at `ready`; one that left it
   // with no card (moved on by hand) must not print. Warranty remakes and
   // reprints are printed at their own stages.
@@ -57,13 +66,18 @@ export function staleReason(card: OpenCardRow): string | null {
  * (its `done` was lost): it is the card in the tray, so it is closed as
  * printed, not voided (voiding would ask for it to be shredded).
  */
-export function settles(card: Pick<OpenCardRow, "status">, reason: string | null): boolean {
-  return reason === "job left ready" && card.status === "fetched";
+export function settles(card: Pick<OpenCardRow, "status" | "on_paper">, reason: string | null): boolean {
+  return reason === "job left ready" && card.status === "fetched" && card.on_paper;
 }
 
-/** Held back, not voided: prints after release (spec 4.5.2). */
-export function heldBack(card: Pick<OpenCardRow, "on_hold" | "cut_question_pending">): boolean {
-  return card.on_hold || card.cut_question_pending;
+/** Held back, not voided: prints after release (spec 4.5.2), or once the
+ *  packet hands off again or its changed prescription lands. */
+export function heldBack(card: Pick<OpenCardRow, "on_hold" | "cut_question_pending" | "job_status" | "rx_redacted_at">): boolean {
+  return (
+    card.on_hold ||
+    card.cut_question_pending ||
+    packetProblem({ status: card.job_status, rx_redacted_at: card.rx_redacted_at }) !== null
+  );
 }
 
 /** Due to go out on this poll (spec 4.5.5, 4.7). */
@@ -82,8 +96,9 @@ export function dueNow(card: Pick<OpenCardRow, "status" | "fetched_at" | "attemp
  * every warranty remake that has none (3.1.6.2). Lots are not checked: the
  * lot list does not exist yet (6.7.5.1.1).
  *
- * "Has one" is any card of any kind for this packet that is live, done, or
- * may be on paper: a reprint that printed is the job's card. "Replacement"
+ * "Has one" is any card of any kind for this packet that is not void: a
+ * reprint that printed is the job's card, and a voided card is never the
+ * one to work from (it was shredded, or is to be). "Replacement"
  * only when an earlier card may be on paper: a card that never left the
  * server or never printed is not replaced, so nobody hunts for it.
  */
@@ -95,7 +110,7 @@ export async function ensureCards(container: MedusaContainer): Promise<number> {
   const needing = candidates.filter((c) => {
     if (!c.packet_snapshot) return false;
     const hash = packetHash(c.packet_snapshot);
-    return !c.cards.some((card) => card.packet_hash === hash && (card.status !== "void" || card.on_paper));
+    return !c.cards.some((card) => card.packet_hash === hash && card.status !== "void");
   });
   if (needing.length > 0) {
     const frames = await framesOf(container, needing.map((c) => c.frame_product_id ?? "").filter(Boolean));
@@ -152,7 +167,7 @@ export async function pendingCards(
     // One card's failure never stops the batch (spec 4.5.4).
     let claimed = false;
     try {
-      claimed = await lms.markCardFetched(c.id);
+      claimed = await lms.markCardFetched(c.id, c.job_updated_at, now);
       if (!claimed) continue;
       // The same key on a re-offer: the print is recorded once (4.6).
       await lms.applyProductionAction({
@@ -166,7 +181,12 @@ export async function pendingCards(
       const kind = err instanceof ProductionError ? err.code : err instanceof Error ? err.name : "unknown";
       console.error(`[lab-print] card ${c.id} for job ${c.lab_job_id} not sent: ${kind}`);
       // Claimed but not sent: not on paper; offered again after the wait.
-      if (claimed) await lms.unclaimCard(c.id).catch(() => undefined);
+      if (claimed) {
+        await lms.unclaimCard(c.id).catch((e) => {
+          // Left counted as sent: the board may ask for a card never sent.
+          console.error(`[lab-print] card ${c.id} not released: ${e instanceof Error ? e.name : "unknown"}`);
+        });
+      }
       continue;
     }
     const frame = c.frame_product_id ? frames.get(c.frame_product_id) : undefined;

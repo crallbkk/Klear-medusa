@@ -401,14 +401,22 @@ overwrites it with `redacted` once the prescription is blanked
 blanked or cancelled job. Printing records `PACKET_PRINTED` and leaves the
 job at `ready`: nothing reaches the customer until Pick.
 
-`on_paper` says whether a card may exist on paper: set when it is sent,
-cleared when the agent reports it failed. "Pull and shred card" and
+`on_paper` says whether a card may exist on paper: true while it was sent
+more times (`sends`) than the agent said a send did not print
+(`failures`), and once it printed. "Pull and shred card" and
 "Replace card" go by it, so nobody hunts for a card that never printed,
-and a card sent before Pack (which shreds it) is not counted. A new card
-closes the job's failed ones; a printed card closes older failed ones. A
+and a card sent before Pack (which shreds it) is not counted. A packet that only fails to hand off, or waits for a changed prescription,
+holds its cards back (never voids them), so a Retry of the same packet
+keeps its card; a card is voided when the stored packet differs, the
+prescription is blanked, or the job is cancelled. Only failures with code
+`other` count toward the 5 attempts: a printer offline or out of paper is
+not the card's fault. A claim checks, in the same statement, that the job
+row is as the poll read it (`updated_at`). A new card closes the job's
+failed ones; a printed card closes older failed ones. A
 sent card whose job a person moved on from `ready` is closed as printed,
 not voided. A warranty remake (REMAKE_STARTED from `labelled` or
-`delivered`, by any route) gets its card on the next poll. A reprint keeps
+`delivered`, by any route) gets its card on the next poll, unless a card of
+any kind (a reprint) was queued for it. A reprint keeps
 who asked for it (`requested_by`). Card times are the backend's clock, like
 production events, never the database's.
 
@@ -417,7 +425,8 @@ printed" for a job at `ready` (a job in production stays in its stage's
 queue; its job screen says what is wrong with its card), and every lab
 screen says when the printer went offline. The agent asks for cards only
 while its printer is ready, and pauses a minute after a printer failure,
-so a short paper-out does not use up a card's 5 attempts.
+and reports the cards of a batch it could not print as failed, so none
+is left counted as on paper.
 
 **A deliberate change to the packet rule:** a look at a prescription is
 recorded against a person, **or against the print agent** (system actor

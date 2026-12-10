@@ -114,6 +114,23 @@ describe("GET /admin/lab-queue", () => {
     expect(body.overdue_after_hours).toEqual({ ...OVERDUE_AFTER_HOURS, ...OVERDUE_WAITING_HOURS });
     expect(body.truncated).toBe(false);
   });
+
+  it("still answers when the cancelled jobs' cards cannot be read, and says when the printer is offline", async () => {
+    jest.spyOn(console, "error").mockImplementation(() => {});
+    const lastPoll = new Date(Date.now() - 10 * 60_000);
+    const lms = {
+      listQueue: jest.fn().mockResolvedValue([]),
+      cancelledJobsWithCardToShred: jest.fn().mockRejectedValue(new Error("select sph_right")),
+      printAgentLastPoll: jest.fn().mockResolvedValue(lastPoll),
+    };
+    const res = makeRes();
+    await call(queue, makeReq(lms), res);
+    expect(res.status).not.toHaveBeenCalled();
+    expect(lms.listQueue).toHaveBeenCalledWith([]);
+    expect(res.json.mock.calls[0][0].printer).toEqual({ last_poll_at: lastPoll.toISOString(), offline: true });
+    expect(JSON.stringify((console.error as jest.Mock).mock.calls)).not.toMatch(/sph_right/);
+    (console.error as jest.Mock).mockRestore();
+  });
 });
 
 describe("GET /admin/lab-jobs/[id]/production", () => {

@@ -118,13 +118,15 @@ export function printSuite(service: LmsModuleService): void {
       expect(await cardsOf(untraced)).toHaveLength(0);
     });
 
-    it("voids the card of a changed prescription, sends nothing in the window, then queues a replacement", async () => {
+    it("holds the card back in a changed prescription's window, then voids it and queues a replacement", async () => {
       const jobId = await readyJob();
       await poll();
       // The changed-prescription window: back to waiting, old packet stored.
       await sql(`update lab_job set status = 'pending_rx' where id = $1`, [jobId]);
+      await sql(`update lab_print set fetched_at = fetched_at - interval '3 minutes' where lab_job_id = $1`, [jobId]);
+      // Due for a re-offer, but held back: nothing goes out in the window.
       expect(mine(await poll(), jobId)).toHaveLength(0);
-      expect((await cardsOf(jobId)).map((c) => c.status)).toEqual(["void"]);
+      expect((await cardsOf(jobId)).map((c) => c.status)).toEqual(["fetched"]);
       // The new packet is stored.
       await sql(
         `update lab_job set status = 'queued', packet_snapshot = jsonb_set(packet_snapshot, '{prescription,pd_left}', '30') where id = $1`,
@@ -175,11 +177,11 @@ export function printSuite(service: LmsModuleService): void {
       for (let i = 0; i < 5; i++) {
         const [card] = mine(await poll(), jobId);
         expect(card).toBeDefined();
-        expect(await service.markCardFailed(card.print_id, "paper_out")).toBe(true);
+        expect(await service.markCardFailed(card.print_id, "other")).toBe(true);
       }
       expect(mine(await poll(), jobId)).toHaveLength(0);
       expect((await cardsOf(jobId))[0]).toMatchObject({ status: "failed", attempts: 5 });
-      expect((await service.cardFlagsOf([jobId], new Date())).get(jobId)).toMatchObject({ card_not_printed: true, card_failure_code: "paper_out" });
+      expect((await service.cardFlagsOf([jobId], new Date())).get(jobId)).toMatchObject({ card_not_printed: true, card_failure_code: "other" });
       // Still one record of the print: every re-offer used the same key.
       expect(await printsOf(jobId)).toBe("1");
     });
@@ -240,7 +242,7 @@ export function printSuite(service: LmsModuleService): void {
       const jobId = await readyJob();
       for (let i = 0; i < 5; i++) {
         const [card] = mine(await poll(), jobId);
-        await service.markCardFailed(card.print_id, "paper_out");
+        await service.markCardFailed(card.print_id, "other");
       }
       expect(await flagsOf(jobId)).toMatchObject({ card_not_printed: true });
       await queueCardFor(container(), jobId, "reprint", "damaged", "u");
@@ -291,7 +293,7 @@ export function printSuite(service: LmsModuleService): void {
       await sql(`update lab_job set rx_redacted_at = now(), packet_snapshot = jsonb_set(packet_snapshot, '{prescription}', 'null') where id = $1`, [jobId]);
       // A claim made after the blanking is refused even before the poll voids it.
       const [card] = await cardsOf(jobId);
-      expect(await service.markCardFetched(card.id)).toBe(false);
+      expect(await service.markCardFetched(card.id, new Date(0))).toBe(false);
       expect(await service.redactPrintHashes()).toBeGreaterThanOrEqual(1);
       expect(
         await sql<{ packet_hash: string; status: string }>(`select packet_hash, status from lab_print where lab_job_id = $1`, [jobId]),
@@ -309,17 +311,20 @@ export function printSuite(service: LmsModuleService): void {
       expect(sent.map((c) => c.card.kind)).toEqual(["auto"]);
     });
 
-    it("clears Replace card once the old card is shredded, even if shredded before the new card queued", async () => {
+    it("asks to replace a printed card once the changed prescription lands, and clears once it is shredded", async () => {
       const jobId = await readyJob();
       const [first] = mine(await poll(), jobId);
       await service.markCardDone(first.print_id);
       await sql(`update lab_job set status = 'pending_rx' where id = $1`, [jobId]);
       await poll();
+      // In the window the job is in "waiting for prescription"; its card is kept.
+      expect(await flagsOf(jobId)).toMatchObject({ card_replace: false, card_shred: false });
+      expect((await cardsOf(jobId)).map((c) => c.status)).toEqual(["done"]);
+      await sql(`update lab_job set status = 'queued', packet_snapshot = jsonb_set(packet_snapshot, '{prescription,pd_left}', '30') where id = $1`, [jobId]);
+      const sent = mine(await poll(), jobId);
+      expect(sent.map((c) => [c.card.kind, c.card.replaces_earlier])).toEqual([["replacement", true]]);
       expect(await flagsOf(jobId)).toMatchObject({ card_replace: true });
       await apply(jobId, "CARD_DESTROYED");
-      expect(await flagsOf(jobId)).toMatchObject({ card_replace: false, card_shred: false });
-      await sql(`update lab_job set status = 'queued', packet_snapshot = jsonb_set(packet_snapshot, '{prescription,pd_left}', '30') where id = $1`, [jobId]);
-      expect(mine(await poll(), jobId)).toHaveLength(1);
       expect(await flagsOf(jobId)).toMatchObject({ card_replace: false, card_shred: false });
       // done on a card voided after it was sent keeps it void.
       await service.markCardDone(first.print_id);
@@ -335,6 +340,120 @@ export function printSuite(service: LmsModuleService): void {
       await service.applyProductionAction({ job_id: jobId, action: "CANCELLED", idempotency_key: `cancel-packed:${jobId}`, actor: { type: "system", id: "t" } });
       expect(await service.cancelledJobsWithCardToShred()).not.toContain(jobId);
       expect(await flagsOf(jobId)).toMatchObject({ card_shred: false });
+    });
+
+    it("a printed card survives a hand-off failure and a Retry of the same packet: no flag, no second card (round-2 blocker)", async () => {
+      const jobId = await readyJob();
+      const [first] = mine(await poll(), jobId);
+      await service.markCardDone(first.print_id);
+      await sql(`update lab_job set status = 'failed' where id = $1`, [jobId]);
+      expect(mine(await poll(), jobId)).toHaveLength(0);
+      // Retry stores the same packet with a new submitted_at.
+      await sql(
+        `update lab_job set status = 'queued', packet_snapshot = jsonb_set(packet_snapshot, '{submitted_at}', '"2026-12-12T00:00:00.000Z"') where id = $1`,
+        [jobId],
+      );
+      expect(mine(await poll(), jobId)).toHaveLength(0);
+      expect((await cardsOf(jobId)).map((c) => [c.kind, c.status])).toEqual([["auto", "done"]]);
+      expect(await flagsOf(jobId)).toMatchObject({ card_replace: false, card_shred: false, card_not_printed: false });
+    });
+
+    it("a reprint pressed for a warranty remake is its card: no second warranty card", async () => {
+      const jobId = await readyJob();
+      const [first] = mine(await poll(), jobId);
+      await service.markCardDone(first.print_id);
+      await moveTo(jobId, "delivered");
+      await apply(jobId, "REMAKE_STARTED", { cause: "lens cracked" });
+      const [warranty] = mine(await poll(), jobId);
+      await service.markCardFailed(warranty.print_id, "other");
+      await queueCardFor(container(), jobId, "reprint", "damaged", "u");
+      const sent = mine(await poll(), jobId);
+      expect(sent.map((c) => c.card.kind)).toEqual(["reprint"]);
+      expect(mine(await poll(), jobId)).toHaveLength(0);
+    });
+
+    it("a printer out of paper or offline does not use up the card's 5 attempts", async () => {
+      const jobId = await readyJob();
+      for (let i = 0; i < 7; i++) {
+        const [card] = mine(await poll(), jobId);
+        expect(card).toBeDefined();
+        await service.markCardFailed(card.print_id, i % 2 ? "offline" : "paper_out");
+      }
+      expect((await cardsOf(jobId))[0]).toMatchObject({ status: "failed", attempts: 0 });
+      expect(mine(await poll(), jobId)).toHaveLength(1);
+    });
+
+    it("a card whose first send may have printed stays on paper when a re-offer fails", async () => {
+      const jobId = await readyJob();
+      const [card] = mine(await poll(), jobId);
+      // done lost; offered again after the wait, and that send fails.
+      await sql(`update lab_print set fetched_at = fetched_at - interval '3 minutes' where id = $1`, [card.print_id]);
+      expect(mine(await poll(), jobId).map((c) => c.print_id)).toEqual([card.print_id]);
+      await service.markCardFailed(card.print_id, "paper_out");
+      expect(
+        (await sql<{ on_paper: boolean; sends: number; failures: number }>(`select on_paper, sends, failures from lab_print where id = $1`, [card.print_id]))[0],
+      ).toEqual({ on_paper: true, sends: 2, failures: 1 });
+      // A card that only ever failed is not on paper.
+      const other = await readyJob();
+      const [o] = mine(await poll(), other);
+      await service.markCardFailed(o.print_id, "offline");
+      expect((await sql<{ on_paper: boolean }>(`select on_paper from lab_print where id = $1`, [o.print_id]))[0].on_paper).toBe(false);
+    });
+
+    it("a printed card closes an older card of the job that is still failed", async () => {
+      const jobId = await readyJob();
+      const [auto] = mine(await poll(), jobId);
+      // Ops reprint while the first card is out; then the first one fails.
+      await queueCardFor(container(), jobId, "reprint", "damaged", "u");
+      await service.markCardFailed(auto.print_id, "other");
+      const sent = mine(await poll(), jobId);
+      const reprint = sent.find((c) => c.card.kind === "reprint")!;
+      const again = sent.find((c) => c.card.kind === "auto");
+      if (again) await service.markCardFailed(again.print_id, "other");
+      expect((await cardsOf(jobId)).find((c) => c.kind === "auto")!.status).toBe("failed");
+      await service.markCardDone(reprint.print_id);
+      expect((await cardsOf(jobId)).find((c) => c.kind === "auto")!.status).toBe("void");
+      expect(await flagsOf(jobId)).toMatchObject({ card_not_printed: false, card_shred: false });
+    });
+
+    it("never re-sends a failed card beside a live one of its kind, nor claims for a cancelled or changed job", async () => {
+      const jobId = await readyJob();
+      const { packet_hash } = (await sql<{ packet_hash: string }>(`select 'x' as packet_hash`))[0];
+      const [job] = await sql<{ updated_at: Date }>(`select updated_at from lab_job where id = $1`, [jobId]);
+      await sql(
+        `insert into lab_print (id, lab_job_id, kind, status, packet_hash, attempts, created_at, updated_at)
+         values ('labprint_failedA', $1, 'reprint', 'failed', $2, 1, now(), now()), ('labprint_waitB', $1, 'reprint', 'waiting', $2, 0, now(), now())`,
+        [jobId, packet_hash],
+      );
+      expect(await service.markCardFetched("labprint_failedA", job.updated_at)).toBe(false);
+      expect(await service.markCardFetched("labprint_waitB", job.updated_at)).toBe(true);
+      // The job row changed since it was read: refused.
+      const other = await readyJob();
+      await ensureCards(container());
+      const [card] = await cardsOf(other);
+      expect(await service.markCardFetched(card.id, new Date(0))).toBe(false);
+      // Cancelled: refused.
+      const [o] = await sql<{ updated_at: Date }>(`select updated_at from lab_job where id = $1`, [other]);
+      await sql(`update lab_job set stage = 'cancelled' where id = $1`, [other]);
+      expect(await service.markCardFetched(card.id, o.updated_at)).toBe(false);
+    });
+
+    it("blanks the hash of every card of a blanked job, printed ones included, and only those", async () => {
+      const blanked = await readyJob();
+      const [printed] = mine(await poll(), blanked);
+      await service.markCardDone(printed.print_id);
+      const kept = await readyJob();
+      await ensureCards(container());
+      await sql(`update lab_job set rx_redacted_at = now() where id = $1`, [blanked]);
+      await service.redactPrintHashes();
+      expect(await sql(`select packet_hash, status from lab_print where lab_job_id = $1`, [blanked])).toEqual([
+        { packet_hash: "redacted", status: "done" },
+      ]);
+      const [k] = await sql<{ packet_hash: string; status: string }>(`select packet_hash, status from lab_print where lab_job_id = $1`, [kept]);
+      expect(k.packet_hash).toMatch(/^[0-9a-f]{64}$/);
+      expect(k.status).toBe("waiting");
+      // And no card is queued for a blanked job.
+      expect(await service.queueCard(blanked, "reprint", "h")).toBeNull();
     });
 
     it("tells the board when the agent last asked for work", async () => {
