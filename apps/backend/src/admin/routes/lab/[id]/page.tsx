@@ -316,7 +316,9 @@ const JobScreen = ({ id }: { id: string }) => {
   const { data, isLoading, isError, error, dataUpdatedAt, refetch } = useQuery({
     queryKey: ["lab-job", id],
     queryFn: () => sdk.client.fetch<JobResponse>(`/admin/lab-jobs/${id}/production`),
-    refetchInterval: 60_000,
+    // A card prints within seconds of the job reaching ready: look sooner
+    // while "Mark printed" waits for it.
+    refetchInterval: (query) => (query.state.data?.actions.awaiting_card ? 10_000 : 60_000),
     // The admin switches this off by default. Here a tab that comes back to
     // the front may be showing a packet that was replaced meanwhile.
     refetchOnWindowFocus: "always",
@@ -651,7 +653,7 @@ const JobScreen = ({ id }: { id: string }) => {
         {actions.awaiting_card ? (
           <div className="px-6 py-4">
             <Text size="small" leading="compact">
-              No card has printed for this job yet, so it cannot be marked printed. If none comes out, press Reprint card.
+              Waiting for a card with the current prescription to print. The job can be marked printed after that.
             </Text>
           </div>
         ) : null}

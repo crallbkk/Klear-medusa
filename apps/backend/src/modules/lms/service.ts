@@ -427,11 +427,13 @@ export const REPRINT_STAGES_SQL =
 const NO_PRINTED_CARD =
   "no card has printed for this job's current prescription; check the card printer, or press Reprint card";
 /** A printed card of this job for this packet, still in the tray: confirmed
- *  by the agent, not voided, and not shredded at Pack since. Parameters:
+ *  by the agent, not voided, and not shredded at Pack since. A failed card
+ *  closed as printed because it MAY be in the tray (`queueCard`,
+ *  `markCardDone`) keeps its failure code and does not count. Parameters:
  *  the job's id, the packet's hash. */
 const PRINTED_CARD_SQL = `exists (
   select 1 from "lab_print" p
-   where p."lab_job_id" = ? and p."packet_hash" = ? and p."status" = 'done' and p."deleted_at" is null
+   where p."lab_job_id" = ? and p."packet_hash" = ? and p."status" = 'done' and p."failure_code" is null and p."deleted_at" is null
      and not exists (select 1 from "production_event" k where k."lab_job_id" = p."lab_job_id" and k."action" = 'PACKED'
                        and k."created_at" > coalesce(p."done_at", p."fetched_at")))`;
 /** `REOFFER_AFTER_MS` in `card.ts` (2 minutes): a sent card not confirmed
@@ -2690,7 +2692,9 @@ class LmsModuleService extends MedusaService({
               "voided_at" = case when p."status" in ('void', 'done')
                                 or exists (select 1 from "lab_job" j where j."id" = p."lab_job_id"
                                              and j."stage" in ${REPRINT_STAGES_SQL}) then p."voided_at" else ? end,
-              "done_at" = coalesce(p."done_at", ?), "on_paper" = true, "updated_at" = ?
+              "done_at" = coalesce(p."done_at", ?), "on_paper" = true, "updated_at" = ?,
+              -- Confirmed: an earlier failed send no longer counts against it.
+              "failure_code" = null
             where p."id" = ? and p."fetched_at" is not null and p."deleted_at" is null
             returning "id", "lab_job_id", "created_at", "packet_hash"
          ), "closed" as (

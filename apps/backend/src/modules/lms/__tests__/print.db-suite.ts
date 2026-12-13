@@ -729,6 +729,23 @@ export function printSuite(service: LmsModuleService): void {
       expect((await stageOf(jobId)).stage).toBe("printed");
     });
 
+    it("a reprint pressed over a card nobody confirmed does not open Mark printed; the reprint's own done does", async () => {
+      const jobId = await readyJob();
+      const [card] = mine(await poll(), jobId);
+      // The first send is never reported; the second is reported failed.
+      await sql(`update lab_print set fetched_at = now() - interval '3 minutes' where id = $1`, [card.print_id]);
+      expect(mine(await poll(), jobId)).toHaveLength(1);
+      await service.markCardFailed(card.print_id, "offline");
+      await queueCardFor(container(), jobId, "reprint", "lost", "u");
+      // Closed as printed (it may be in the tray), but not confirmed.
+      expect((await cardsOf(jobId))[0].status).toBe("done");
+      await expect(apply(jobId, "PRINTED")).rejects.toMatchObject({ code: "not_allowed" });
+      const [again] = mine(await poll(), jobId);
+      await service.markCardDone(again.print_id);
+      await apply(jobId, "PRINTED");
+      expect((await stageOf(jobId)).stage).toBe("printed");
+    });
+
     it("refuses Mark printed on a card Pack shredded", async () => {
       const jobId = await readyJob();
       const [card] = mine(await poll(), jobId);
