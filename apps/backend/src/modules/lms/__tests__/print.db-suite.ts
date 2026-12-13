@@ -703,6 +703,83 @@ export function printSuite(service: LmsModuleService): void {
       expect(await flagsOf(jobId)).toMatchObject({ card_not_printed: true });
     });
 
+    it("refuses Mark printed until a card has printed for the packet as it is now", async () => {
+      const jobId = await readyJob();
+      const refused = () => expect(apply(jobId, "PRINTED")).rejects.toMatchObject({ code: "not_allowed", message: expect.stringMatching(/no card has printed/) });
+      const printed = async () => service.hasPrintedCard(jobId, ((await service.retrieveLabJob(jobId)) as any).packet_snapshot); // eslint-disable-line @typescript-eslint/no-explicit-any
+      await refused(); // no card at all
+      await ensureCards(container());
+      await refused(); // waiting
+      const [card] = mine(await poll(), jobId);
+      await refused(); // sent, not confirmed
+      await service.markCardFailed(card.print_id, "paper_out");
+      await refused(); // did not print
+      const [again] = mine(await poll(), jobId);
+      await service.markCardDone(again.print_id);
+      expect(await printed()).toBe(true);
+      // The packet changed under it, before any sweep voided the card.
+      await sql(`update lab_job set packet_snapshot = jsonb_set(packet_snapshot, '{prescription,pd_left}', '30') where id = $1`, [jobId]);
+      expect(await printed()).toBe(false);
+      await refused();
+      expect((await stageOf(jobId)).stage).toBe("ready");
+      // Its replacement prints: accepted.
+      const [next] = mine(await poll(), jobId);
+      await service.markCardDone(next.print_id);
+      await apply(jobId, "PRINTED");
+      expect((await stageOf(jobId)).stage).toBe("printed");
+    });
+
+    it("refuses Mark printed on a card Pack shredded", async () => {
+      const jobId = await readyJob();
+      const [card] = mine(await poll(), jobId);
+      await service.markCardDone(card.print_id);
+      await moveTo(jobId, "qc_passed");
+      await apply(jobId, "PACKED");
+      await moveTo(jobId, "ready");
+      await expect(apply(jobId, "PRINTED")).rejects.toMatchObject({ code: "not_allowed" });
+    });
+
+    it("lets a job no card prints for by itself start from a reprint", async () => {
+      const jobId = await readyJob("prod_plain");
+      expect(mine(await poll(), jobId)).toHaveLength(0);
+      await queueCardFor(container(), jobId, "reprint", "lost", "u");
+      const [card] = mine(await poll(), jobId);
+      await service.markCardDone(card.print_id);
+      await apply(jobId, "PRINTED");
+      expect((await stageOf(jobId)).stage).toBe("printed");
+    });
+
+    const rxChanged = (jobId: string) =>
+      service.applyProductionAction({ job_id: jobId, action: "RX_CHANGED", idempotency_key: `rx:${jobId}:${++n}`, actor: { type: "system", id: "t" } });
+
+    it("asks for the old card the moment a prescription changes, while the packet is still rebuilding", async () => {
+      const jobId = await readyJob();
+      const [card] = mine(await poll(), jobId);
+      await service.markCardDone(card.print_id);
+      await apply(jobId, "PRINTED");
+      await rxChanged(jobId);
+      // No sweep has run; the packet is the old one.
+      expect((await sql<{ status: string }>(`select status from lab_job where id = $1`, [jobId]))[0].status).toBe("pending_rx");
+      expect(await flagsOf(jobId)).toMatchObject({ card_replace: true });
+      expect(mine(await poll(), jobId)).toHaveLength(0);
+      await apply(jobId, "CARD_DESTROYED");
+      expect(await flagsOf(jobId)).toMatchObject({ card_replace: false, card_shred: false });
+      // The rebuild gives the same packet: the shredded card is not its card.
+      await sql(`update lab_job set status = 'queued' where id = $1`, [jobId]);
+      await expect(apply(jobId, "PRINTED")).rejects.toMatchObject({ code: "not_allowed" });
+      const sent = mine(await poll(), jobId);
+      expect(sent.map((c) => c.card.kind)).toEqual(["replacement"]);
+    });
+
+    it("a prescription changed before any card was sent asks for nothing to be pulled, and prints a first card", async () => {
+      const jobId = await readyJob();
+      await ensureCards(container());
+      await rxChanged(jobId);
+      expect(await flagsOf(jobId)).toMatchObject({ card_replace: false, card_shred: false });
+      await sql(`update lab_job set status = 'queued' where id = $1`, [jobId]);
+      expect(mine(await poll(), jobId).map((c) => [c.card.kind, c.card.replaces_earlier])).toEqual([["auto", false]]);
+    });
+
     it("tells the board when the agent last asked for work", async () => {
       await poll();
       const last = await service.printAgentLastPoll();

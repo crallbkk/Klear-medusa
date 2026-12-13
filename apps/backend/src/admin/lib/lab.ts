@@ -38,7 +38,8 @@ export type QueueJob = LabJob & {
  *  in production): the column itself says it at `ready`. */
 export function cardBadge(job: QueueJob): string | null {
   if (job.column === "replace_card" || job.column === "pull_and_shred" || job.column === "card_not_printed") return null;
-  if (job.card_replace) return "Replace card";
+  // No new card until the packet is rebuilt: the old one must go now.
+  if (job.card_replace) return job.status === "pending_rx" || job.status === "failed" ? "Pull the old card" : "Replace card";
   if (job.card_shred) return "Shred card";
   if (job.card_not_printed) return "Card not printed";
   return null;

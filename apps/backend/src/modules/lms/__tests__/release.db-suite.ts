@@ -2,7 +2,7 @@ import type LmsModuleService from "../service";
 import { bangkokDate } from "../production";
 import { addDays } from "../release";
 import type { BuildPacketResult } from "../types";
-import { sql, withClient } from "./db-harness";
+import { printCard, sql, withClient } from "./db-harness";
 
 const OK_BUILD: BuildPacketResult = {
   outcome: "ok",
@@ -146,6 +146,7 @@ export function releaseSuite(service: LmsModuleService): void {
             actor: { type: "user", id: "user_1" },
             detail: detail as Record<string, unknown>,
           });
+        await printCard(job!.id);
         await act("PRINTED", 1);
         const today = bangkokDate(new Date());
         const releasedTo = addDays(today, 3);
@@ -191,6 +192,7 @@ export function releaseSuite(service: LmsModuleService): void {
           [today, releasedTo],
         );
         const job = await service.createFromBuild(OK_BUILD);
+        await printCard(job!.id);
         await service.applyProductionAction({
           job_id: job!.id,
           action: "PRINTED",
@@ -264,6 +266,7 @@ export function releaseSuite(service: LmsModuleService): void {
 
       it("takes usage recorded through the lab's actions on the day it was entered", async () => {
         const job = await service.createFromBuild(OK_BUILD);
+        await printCard(job!.id);
         const act = (action: "PRINTED" | "LENS_ISSUED", version: number, detail?: object) =>
           service.applyProductionAction({
             job_id: job!.id,

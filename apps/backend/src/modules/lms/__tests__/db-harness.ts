@@ -10,6 +10,7 @@
 import fs from "fs";
 import path from "path";
 import { Client } from "pg";
+import { packetHash } from "../card";
 
 // One database per run. Two runs at once (two people, or CI shards) need
 // different names, or each drops the other's schema: set LMS_TEST_DB.
@@ -124,4 +125,18 @@ export async function sql<T = Record<string, unknown>>(
   params: unknown[] = [],
 ): Promise<T[]> {
   return withClient(async (client) => (await client.query(text, params)).rows as T[]);
+}
+
+/** The job's card has printed, for its packet as stored now: PRINTED needs
+ *  one. For suites that are not about cards. */
+export async function printCard(jobId: string): Promise<void> {
+  const [job] = await sql<{ packet_snapshot: Record<string, unknown> | null }>(
+    `select packet_snapshot from lab_job where id = $1`,
+    [jobId],
+  );
+  await sql(
+    `insert into lab_print (id, lab_job_id, kind, status, packet_hash, sends, on_paper, fetched_at, done_at)
+     values ('labprint_' || gen_random_uuid(), $1, 'auto', 'done', $2, 1, true, now(), now())`,
+    [jobId, packetHash(job.packet_snapshot)],
+  );
 }

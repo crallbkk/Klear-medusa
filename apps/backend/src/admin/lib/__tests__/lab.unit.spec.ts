@@ -444,6 +444,11 @@ describe("cardBadge", () => {
     expect(cardBadge(q({ stage: "edged", column: "edged", card_not_printed: true }))).toBe("Card not printed");
     expect(cardBadge(q({}))).toBeNull();
   });
+  it("says to pull the old card while a changed prescription is rebuilt", () => {
+    for (const status of ["pending_rx", "failed"]) {
+      expect(cardBadge(q({ stage: "ready", column: "waiting_rx", status, card_replace: true, card_shred: true }))).toBe("Pull the old card");
+    }
+  });
   it("says nothing where the column already says it", () => {
     expect(cardBadge(q({ column: "pull_and_shred", card_shred: true }))).toBeNull();
     expect(cardBadge(q({ column: "card_not_printed", card_not_printed: true }))).toBeNull();

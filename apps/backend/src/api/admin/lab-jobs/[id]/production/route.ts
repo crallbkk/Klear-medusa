@@ -59,6 +59,15 @@ export async function GET(req: MedusaRequest, res: MedusaResponse): Promise<void
     const offered = offeredActions(state).filter(
       (a) => (a !== "LAB_INVOICED" || quoteOpen) && a !== "LAB_QUOTE_WRITTEN_OFF",
     );
+    // "Mark printed" needs a printed card for the packet as it is now; the
+    // screen says why the button is missing. A failed read leaves the
+    // button, and the writer decides.
+    let awaitingCard = false;
+    if (offered.includes("PRINTED")) {
+      const { packet_snapshot } = job as unknown as { packet_snapshot: Record<string, unknown> | null };
+      awaitingCard = !(await lms.hasPrintedCard(id, packet_snapshot).catch(() => true));
+      if (awaitingCard) offered.splice(offered.indexOf("PRINTED"), 1);
+    }
     const also = alsoOffered(job as unknown as Parameters<typeof alsoOffered>[0]);
     // The card (spec 3.3, 4.8): "Card shredded" is offered only while the
     // board says a card must be shredded or replaced, and "Reprint card"
@@ -101,6 +110,7 @@ export async function GET(req: MedusaRequest, res: MedusaResponse): Promise<void
           : { ops: offered.filter((a) => OPS_ACTIONS.has(a)), ...also }),
         write_off: writeOff,
         reprint,
+        awaiting_card: awaitingCard,
       },
       vendors,
       // Every lab screen says when the card printer is offline (spec 4.7.2).

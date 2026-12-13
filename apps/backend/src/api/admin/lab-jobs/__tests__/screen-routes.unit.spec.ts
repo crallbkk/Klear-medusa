@@ -64,6 +64,7 @@ function withReadinessDefaults(lms: unknown): unknown {
   l.cancelledJobsWithCardToShred ??= jest.fn().mockResolvedValue([]);
   l.cardFlagsOf ??= jest.fn().mockResolvedValue(new Map());
   l.printAgentLastPoll ??= jest.fn().mockResolvedValue(null);
+  l.hasPrintedCard ??= jest.fn().mockResolvedValue(true);
   l.queueCard ??= jest.fn().mockResolvedValue("labprint_1");
   return l;
 }
@@ -198,6 +199,7 @@ describe("GET /admin/lab-jobs/[id]/production", () => {
       warranty_remake: false,
       write_off: [],
       reprint: false,
+      awaiting_card: false,
     });
 
     const working = makeRes();
@@ -310,6 +312,24 @@ describe("GET /admin/lab-jobs/[id]/production", () => {
     expect(held.json.mock.calls[0][0].actions.ops).toEqual(["RELEASE"]);
   });
 
+  it("holds back Mark printed, and says so, until a card has printed for the packet", async () => {
+    const at = async (printed: jest.Mock, job: object = {}) => {
+      const res = makeRes();
+      await call(production, makeReq({ ...lmsFor({ ...JOB, stage: "ready", ...job }), hasPrintedCard: printed }), res);
+      const { actions } = res.json.mock.calls[0][0];
+      return [actions.lab.includes("PRINTED"), actions.awaiting_card];
+    };
+    const no = jest.fn().mockResolvedValue(false);
+    expect(await at(no)).toEqual([false, true]);
+    expect(no).toHaveBeenCalledWith("labjob_1", JOB.packet_snapshot);
+    expect(await at(jest.fn().mockResolvedValue(true))).toEqual([true, false]);
+    // A failed read leaves the button; the writer decides.
+    expect(await at(jest.fn().mockRejectedValue(new Error("boom")))).toEqual([true, false]);
+    // Not asked where the step is not offered anyway.
+    expect(await at(no, { stage: "edged" })).toEqual([false, false]);
+    expect(await at(no, { status: "pending_rx" })).toEqual([false, false]);
+  });
+
   it("does not offer a step the writer would refuse for want of a packet", async () => {
     const res = makeRes();
     await call(production, makeReq(lmsFor({ ...JOB, stage: "ready", status: "pending_rx" })), res);
@@ -349,6 +369,7 @@ describe("GET /admin/lab-jobs/[id]/production", () => {
       warranty_remake: false,
       write_off: [],
       reprint: false,
+      awaiting_card: false,
     });
   });
 });

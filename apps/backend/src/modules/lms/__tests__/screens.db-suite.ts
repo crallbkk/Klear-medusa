@@ -10,7 +10,7 @@ import {
 import { reportFrom } from "../board";
 import { startWarrantyRemake } from "../rebuild";
 import { NO_ORDER_FACTS, rxRedactionReason } from "../rx-retention";
-import { sql } from "./db-harness";
+import { printCard, sql } from "./db-harness";
 
 const ok = (orderId: string): BuildPacketResult => ({
   outcome: "ok",
@@ -67,6 +67,7 @@ const USER = { type: "user" as const, id: "user_lab_1" };
 export function screensSuite(service: LmsModuleService): void {
   const act = async (jobId: string, action: ProductionAction, detail?: Record<string, unknown>) => {
     const [row] = await sql(`select stage_version from lab_job where id = $1`, [jobId]);
+    if (action === "PRINTED") await printCard(jobId);
     return service.applyProductionAction({
       job_id: jobId,
       action,
@@ -232,6 +233,8 @@ export function screensSuite(service: LmsModuleService): void {
     it("offers a step exactly when the writer records it, across stages and packet states", async () => {
       const made = await service.createFromBuild(ok("order_walk"));
       const id = made!.id;
+      // The rules alone; a job with no printed card is in the card tests.
+      await printCard(id);
       const cases: Array<{ stage: string | null; status: string; redacted: boolean; question: boolean; hold: boolean }> = [];
       for (const stage of [null, ...STAGES]) {
         for (const status of ["queued", "pending_rx", "failed", "submitted"]) {

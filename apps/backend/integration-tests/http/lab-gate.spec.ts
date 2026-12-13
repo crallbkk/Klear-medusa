@@ -15,6 +15,7 @@ import http from "http";
 import path from "path";
 import { medusaIntegrationTestRunner } from "@medusajs/test-utils";
 import { Modules } from "@medusajs/framework/utils";
+import { printCard } from "./print-card";
 import {
   ANSWERED_FOR_THE_PAGE,
   LAB_MAY_REACH,
@@ -264,6 +265,7 @@ medusaIntegrationTestRunner({
           },
         });
         const id = made.id as string;
+        await printCard(lms, id);
         let step = 0;
         for (const [action, detail] of [
           ["PRINTED", undefined],
@@ -346,6 +348,7 @@ medusaIntegrationTestRunner({
           },
         });
         const id = made.id as string;
+        await printCard(lms, id);
         let step = 0;
         for (const [action, detail] of [
           ["PRINTED", undefined],

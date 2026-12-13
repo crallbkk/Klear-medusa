@@ -6,7 +6,7 @@
 import type LmsModuleService from "../service";
 import type { ProductionAction } from "../production";
 import type { BuildPacketResult } from "../types";
-import { sql } from "./db-harness";
+import { printCard, sql } from "./db-harness";
 
 const USER = { type: "user" as const, id: "user_lab_1" };
 const SYSTEM = { type: "system" as const, id: "test" };
@@ -53,6 +53,7 @@ async function projection(jobId: string): Promise<Projection> {
 export function projectionSuite(service: LmsModuleService): void {
   async function act(jobId: string, action: ProductionAction, detail?: Record<string, unknown>, happenedAt?: Date) {
     const [job] = await sql<{ stage_version: number }>(`select stage_version from lab_job where id = $1`, [jobId]);
+    if (action === "PRINTED") await printCard(jobId);
     return service.applyProductionAction({
       job_id: jobId,
       action,

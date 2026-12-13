@@ -27,6 +27,7 @@ import { stableJson } from "./stable-json";
 import { projectedState, type ProjectionColumns } from "./projection";
 import { deliverProjection } from "./projection-sender";
 import { lensNotStocked } from "./readiness";
+import { packetHash } from "./card";
 import {
   ACTIONS,
   STAGE_ACTIONS,
@@ -422,6 +423,17 @@ export const MAX_CARD_SENDS_SQL = 10;
  *  card may be sent at. */
 export const REPRINT_STAGES_SQL =
   "('ready', 'printed', 'lens_issued', 'sent_to_lab', 'received_from_lab', 'edged', 'mounted', 'qc_failed', 'qc_passed')";
+/** Why PRINTED is refused with no printed card (`PRINTED_CARD_SQL`). */
+const NO_PRINTED_CARD =
+  "no card has printed for this job's current prescription; check the card printer, or press Reprint card";
+/** A printed card of this job for this packet, still in the tray: confirmed
+ *  by the agent, not voided, and not shredded at Pack since. Parameters:
+ *  the job's id, the packet's hash. */
+const PRINTED_CARD_SQL = `exists (
+  select 1 from "lab_print" p
+   where p."lab_job_id" = ? and p."packet_hash" = ? and p."status" = 'done' and p."deleted_at" is null
+     and not exists (select 1 from "production_event" k where k."lab_job_id" = p."lab_job_id" and k."action" = 'PACKED'
+                       and k."created_at" > coalesce(p."done_at", p."fetched_at")))`;
 /** `REOFFER_AFTER_MS` in `card.ts` (2 minutes): a sent card not confirmed
  *  this long is offered again. */
 export const REOFFER_AFTER_MS_SQL = 2 * 60_000;
@@ -1270,6 +1282,18 @@ class LmsModuleService extends MedusaService({
       };
       const effect = decide(state, action, input.detail ?? {});
 
+      // Production starts from the card: no printed card for the packet as
+      // it is now, no start. Read under the job's lock, which every packet
+      // write takes, so the packet cannot change before this commits.
+      if (action === "PRINTED") {
+        const [row] = await em.execute(`select "packet_snapshot" from "lab_job" where "id" = ?`, [job_id]);
+        const [card] = await em.execute(`select ${PRINTED_CARD_SQL} as "printed"`, [
+          job_id,
+          packetHash(row.packet_snapshot),
+        ]);
+        if (card.printed !== true) throw new ProductionError("not_allowed", NO_PRINTED_CARD);
+      }
+
       // The quote a write-off or an invoice lands on, read before anything
       // is written so the event can say which. Quotes are written only
       // here, under the job's lock, so what is read stays true until the
@@ -1431,6 +1455,19 @@ class LmsModuleService extends MedusaService({
         throw new ProductionError(
           "conflict",
           "the job changed while the action was being recorded; try again",
+        );
+      }
+
+      // A changed prescription makes every card of the job wrong, at once
+      // and for good: the job asks for the old one to be pulled while the
+      // packet is still being rebuilt, and a card shredded in that window
+      // is never taken for the job's card, even if the rebuild turns out
+      // the same packet (a new card prints either way).
+      if (action === "RX_CHANGED") {
+        await em.execute(
+          `update "lab_print" set "status" = 'void', "voided_at" = ?, "updated_at" = ?
+            where "lab_job_id" = ? and "deleted_at" is null and "status" in ('waiting', 'fetched', 'failed', 'done')`,
+          [now, now, job_id],
         );
       }
 
@@ -2709,7 +2746,8 @@ class LmsModuleService extends MedusaService({
    *     before the job was packed is not counted: Pack shreds it (3.1.6.2);
    *   replace: the same, for a job at `ready` whose card on paper was
    *     voided (its prescription changed): the old card in the tray must
-   *     go, the new one says "Replaces earlier card";
+   *     go, the new one says "Replaces earlier card". RX_CHANGED voids the
+   *     cards itself, so this is true while the packet is rebuilt;
    *   not_printed: a card not confirmed 5 minutes after it was queued, or
    *     one that failed 5 times (with its failure code), or a job at
    *     `ready` able to work for 5 minutes with no card at all.
@@ -2773,8 +2811,8 @@ class LmsModuleService extends MedusaService({
                  and j."status" in ('queued', 'submitting', 'submitted') and j."rx_redacted_at" is null
                  and not exists (select 1 from "lab_print" p where p."lab_job_id" = j."id" and p."deleted_at" is null
                                    and p."status" in ('waiting', 'fetched', 'failed', 'done')
-                                   -- A printed card of this packet still counts (RX_CHANGED that
-                                   -- rebuilt the same packet: the card in the tray is good).
+                                   -- A printed card from before the job came to this stage still
+                                   -- counts, unless Pack shredded it (RX_CHANGED voids its cards).
                                    and (p."created_at" >= j."stage_since"
                                         or (p."status" = 'done' and (k."at" is null or coalesce(p."done_at", p."fetched_at") > k."at")))))
            )) as "not_printed",
@@ -2798,6 +2836,13 @@ class LmsModuleService extends MedusaService({
       });
     }
     return out;
+  }
+
+  /** Whether a card has printed for this job's packet as given (see
+   *  `PRINTED_CARD_SQL`): without one the writer refuses PRINTED. */
+  async hasPrintedCard(jobId: string, packet: Record<string, unknown> | null): Promise<boolean> {
+    const rows = await this.sql((em) => em.execute(`select ${PRINTED_CARD_SQL} as "printed"`, [jobId, packetHash(packet)]));
+    return rows[0]?.printed === true;
   }
 
   /** Cancelled jobs with a card that may be on paper, not shredded at Pack

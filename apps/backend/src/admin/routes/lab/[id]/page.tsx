@@ -66,6 +66,8 @@ type JobResponse = {
     write_off: string[];
     /** A lost or damaged card can be printed again (spec 4.8). */
     reprint?: boolean;
+    /** "Mark printed" is held back: no card has printed for this packet. */
+    awaiting_card?: boolean;
   };
   vendors: string[];
   printer?: { last_poll_at: string | null; offline: boolean };
@@ -634,13 +636,22 @@ const JobScreen = ({ id }: { id: string }) => {
         {job.card_replace ? (
           <div className="px-6 py-4">
             <Text size="small" leading="compact" weight="plus" className="text-ui-fg-error">
-              The prescription changed. Find the old card and shred it; the new card says "Replaces earlier card".
+              {job.status === "pending_rx" || job.status === "failed"
+                ? "The prescription changed and the new packet is not ready yet. Pull the old card now and shred it. A new card prints once the packet is rebuilt."
+                : 'The prescription changed. Find the old card and shred it; the new card says "Replaces earlier card".'}
             </Text>
           </div>
         ) : job.card_shred ? (
           <div className="px-6 py-4">
             <Text size="small" leading="compact" weight="plus" className="text-ui-fg-error">
               A card for this job may have printed and must not be used: find it and shred it.
+            </Text>
+          </div>
+        ) : null}
+        {actions.awaiting_card ? (
+          <div className="px-6 py-4">
+            <Text size="small" leading="compact">
+              No card has printed for this job yet, so it cannot be marked printed. If none comes out, press Reprint card.
             </Text>
           </div>
         ) : null}

@@ -405,10 +405,14 @@ job at `ready`: nothing reaches the customer until Pick.
 more times (`sends`) than the agent said a send did not print
 (`failures`), and once it printed. "Pull and shred card" and
 "Replace card" go by it, so nobody hunts for a card that never printed,
-and a card sent before Pack (which shreds it) is not counted. A packet that only fails to hand off, or waits for a changed prescription,
+and a card sent before Pack (which shreds it) is not counted. A packet that only fails to hand off, or waits for its prescription,
 holds its cards back (never voids them), so a Retry of the same packet
 keeps its card; a card is voided when the stored packet differs, the
-prescription is blanked, or the job is cancelled. Only failures with code
+prescription is blanked, the job is cancelled, or its prescription changes:
+RX_CHANGED voids every card of the job in its own transaction, so the board
+and the job screen say "Pull the old card" while the packet is still being
+rebuilt, and a new card prints after it even if the packet comes out the
+same. Only failures with code
 `other` count toward the 5 attempts: a printer offline or out of paper is
 not the card's fault. No card is sent more than 10 times in all. Stale
 cards are swept on every poll and every minute by the readiness job, so
@@ -442,6 +446,15 @@ screen says when the printer went offline. The agent asks for cards only
 while its printer is ready, and pauses a minute after a printer failure,
 and reports the cards of a batch it could not print as failed, so none
 is left counted as on paper.
+
+**"Mark printed" needs a printed card.** PRINTED is refused by the writer
+unless a card of the job is `done` for its packet as stored now
+(`hasPrintedCard`; not one voided, or shredded at Pack). The job screen
+then leaves the button out and says why. So nothing leaves `ready` without
+the print agent: with the printer down the lab cannot start new jobs (jobs
+already in production are not affected). A job for which no card prints by
+itself (released by a person with its lens not stocked or its frame not
+traced) gets one with "Reprint card".
 
 **A deliberate change to the packet rule:** a look at a prescription is
 recorded against a person, **or against the print agent** (system actor

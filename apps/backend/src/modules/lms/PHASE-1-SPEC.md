@@ -464,6 +464,10 @@ A browser cannot print without a person. So:
       prints once that clears; a Retry that stores the same packet keeps it.
       (Changed in review: voiding here asked for a good card to be
       replaced, and could leave a job with no card.)
+      **Except a changed prescription (Chris, 2026-12-12):** `RX_CHANGED`
+      itself voids every card of the job, so "Pull the old card" shows
+      while the packet is still being rebuilt, not only once it lands. A
+      new card prints afterwards even if the packet comes out the same.
    3. An `auto` or `replacement` card whose job has left `ready` (only
       possible if someone moved it on with no card): voided, or closed as
       printed if it may already be in the tray.
@@ -551,6 +555,11 @@ label printer with crisp barcodes.
 | QC | `mounted`, and `qc_failed` | `QC_PASSED`, or `QC_FAILED` with a typed reason; at `qc_failed`, `REWORK` or `REMAKE_STARTED` | `qc_passed` / `qc_failed`; then `edged` (Mount) or `printed` (Pick) |
 | Pack | `qc_passed` | `PACKED` | `packed` |
 
+0. **No card, no start (Chris, 2026-12-12).** `PRINTED` is refused unless a
+   card has printed for the job's current packet (confirmed by the agent,
+   not voided, not shredded at Pack). A job no card prints for by itself
+   (released with its lens not stocked or frame not traced) needs "Reprint
+   card" first.
 1. **Pick starts production.** Done at Pick records `PRINTED` (card taken,
    production begins, the customer is told) and then `LENS_ISSUED`, each
    with its own key. If the second fails, the job is at `printed` and still

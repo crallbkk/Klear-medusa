@@ -702,9 +702,10 @@ export function packetForbids(
 
 /** Would the writer accept this action on the job as it stands, given good
  *  details? True for system actions too; who may record it is not asked.
- *  (Three things only the database knows are not asked either: whether a
+ *  (Four things only the database knows are not asked either: whether a
  *  lab quote is waiting for an invoice, whether a quote can be written off
- *  (`writeOffRefusal`), and which lenses were issued.) */
+ *  (`writeOffRefusal`), which lenses were issued, and whether a card has
+ *  printed for the job's packet (PRINTED needs one: `hasPrintedCard`).) */
 export function wouldAccept(job: JobState & PacketState, action: ProductionAction): boolean {
   if (packetForbids(job, action) !== null) return false;
   try {

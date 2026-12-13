@@ -77,6 +77,7 @@ function withReadinessDefaults(lms: unknown): unknown {
   l.listLabJobs ??= jest.fn().mockResolvedValue([]);
   // The card reads of the queue route (spec 3.3, 4.7): no cards.
   l.cancelledJobsWithCardToShred ??= jest.fn().mockResolvedValue([]);
+  l.hasPrintedCard ??= jest.fn().mockResolvedValue(true);
   l.cardFlagsOf ??= jest.fn().mockResolvedValue(new Map());
   l.printAgentLastPoll ??= jest.fn().mockResolvedValue(null);
   return l;
