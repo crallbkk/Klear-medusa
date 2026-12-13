@@ -42,6 +42,7 @@ type OrderRow = {
 function setup(candidates: Candidate[], orders: OrderRow[] | Error) {
   const lms = {
     listJobsHoldingRx: jest.fn().mockResolvedValue(candidates),
+    redactPrintHashes: jest.fn().mockResolvedValue(0),
     redactJobRx: jest.fn().mockResolvedValue(true),
   };
   const graph = jest.fn(async ({ filters }: { filters: { id: string[] } }) => {
@@ -76,6 +77,19 @@ describe("redact-lab-job-rx scheduled job", () => {
   it("runs once a day", () => {
     expect(config.name).toBe("redact-lab-job-rx");
     expect(config.schedule).toBe("15 20 * * *");
+  });
+
+  it("blanks the job cards' hashes before and after the pass, and a failure there blanks no less", async () => {
+    const { lms, run } = setup([cand("labjob_old", { created_at: daysAgo(400) })], []);
+    await run();
+    expect(lms.redactPrintHashes).toHaveBeenCalledTimes(2);
+    expect(lms.redactJobRx).toHaveBeenCalledWith("labjob_old");
+
+    const failing = setup([cand("labjob_old2", { created_at: daysAgo(400) })], []);
+    failing.lms.redactPrintHashes.mockRejectedValue(new Error("select sph_right from lab_print"));
+    await expect(failing.run()).resolves.toBeUndefined();
+    expect(failing.lms.redactJobRx).toHaveBeenCalledWith("labjob_old2");
+    expect(JSON.stringify(errorSpy.mock.calls)).not.toMatch(/sph_right/);
   });
 
   it("does nothing, and asks for no orders, when no job holds a prescription", async () => {

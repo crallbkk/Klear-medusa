@@ -12,7 +12,7 @@ import {
 import type { BuildPacketResult } from "../types";
 import { sendProductionError } from "../../../api/admin/lab-jobs/production-http";
 import * as sentry from "../../../lib/observability/sentry";
-import { sql } from "./db-harness";
+import { printCard, sql } from "./db-harness";
 
 const ok = (orderId: string): BuildPacketResult => ({
   outcome: "ok",
@@ -68,8 +68,9 @@ export function writeOffSuite(service: LmsModuleService): void {
     action: ProductionAction,
     detail?: Record<string, unknown>,
     k: string = key(),
-  ) =>
-    service.applyProductionAction({
+  ) => {
+    if (action === "PRINTED") await printCard(jobId);
+    return service.applyProductionAction({
       job_id: jobId,
       action,
       idempotency_key: k,
@@ -77,6 +78,7 @@ export function writeOffSuite(service: LmsModuleService): void {
       actor: OPS,
       detail,
     });
+  };
 
   const writeOff = (jobId: string, costId: string, k?: string, reason: unknown = REASON) =>
     act(jobId, "LAB_QUOTE_WRITTEN_OFF", { lab_cost_id: costId, reason }, k);

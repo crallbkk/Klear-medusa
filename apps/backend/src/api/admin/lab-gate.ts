@@ -43,6 +43,7 @@ export const LAB_MAY_REACH: ReadonlyArray<readonly [method: string, path: string
   ["GET", "/admin/lab-jobs/:id/production"],
   ["POST", "/admin/lab-jobs/:id/packet"],
   ["POST", "/admin/lab-jobs/:id/actions"],
+  ["POST", "/admin/lab-jobs/:id/reprint"],
   ["GET", "/admin/users/me"],
   ["GET", "/admin/feature-flags"],
 ];

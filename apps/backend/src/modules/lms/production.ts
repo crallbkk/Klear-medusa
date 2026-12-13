@@ -78,6 +78,7 @@ export const NOTE_ACTIONS = [
   "LAB_INVOICED",
   "LAB_QUOTE_WRITTEN_OFF",
   "NOTE",
+  "CARD_DESTROYED",
 ] as const;
 export const ACTIONS = [...STAGE_ACTIONS, ...NOTE_ACTIONS] as const;
 export type ProductionAction = (typeof ACTIONS)[number];
@@ -606,6 +607,13 @@ export function decide(
 
     case "NOTE":
       return { ...none, detail: { text: text(detail, "text", 2000) } };
+
+    // A person confirms a job card was shredded (spec 3.3): a printed card
+    // of a cancelled job, the old card of a changed prescription, or a
+    // voided card that may have printed. At any stage, cancelled included:
+    // the card is paper in the lab whatever happened to the job. No detail.
+    case "CARD_DESTROYED":
+      return none;
   }
 }
 
@@ -635,6 +643,8 @@ export function offeredActions(job: JobState & PacketState): ProductionAction[] 
   return ACTIONS.filter((action) => {
     if (SYSTEM_ONLY_ACTIONS.has(action)) return false;
     if (action === "PACKET_VIEWED" || action === "PACKET_PRINTED") return false;
+    // Offered by the screen only when the board says a card needs shredding.
+    if (action === "CARD_DESTROYED") return false;
     return wouldAccept(job, action);
   });
 }
@@ -692,9 +702,10 @@ export function packetForbids(
 
 /** Would the writer accept this action on the job as it stands, given good
  *  details? True for system actions too; who may record it is not asked.
- *  (Three things only the database knows are not asked either: whether a
+ *  (Four things only the database knows are not asked either: whether a
  *  lab quote is waiting for an invoice, whether a quote can be written off
- *  (`writeOffRefusal`), and which lenses were issued.) */
+ *  (`writeOffRefusal`), which lenses were issued, and whether a card has
+ *  printed for the job's packet (PRINTED needs one: `hasPrintedCard`).) */
 export function wouldAccept(job: JobState & PacketState, action: ProductionAction): boolean {
   if (packetForbids(job, action) !== null) return false;
   try {

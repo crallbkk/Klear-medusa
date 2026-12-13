@@ -376,11 +376,91 @@ so it will be a button.
 | `GET /admin/lab-jobs`, `GET /admin/lab-jobs/:id` | Jobs, as before, now WITHOUT the packet | `lab_job:read` |
 | `GET /admin/lab-jobs/:id/production` | A job's state, history and outside-lab quotes, the steps it offers now, and the outside labs already used | `lab_job:read` |
 | `POST /admin/lab-jobs/:id/packet` | Shows the packet (the prescription) and records who looked, before it is returned. Adds the computed `lens` per eye and the frame's `edger_trace_slot` (null: none) | `lab_job:read` |
-| `POST /admin/lab-jobs/:id/actions` | Records one step the lab took | `lab_job:update` |
+| `POST /admin/lab-jobs/:id/actions` | Records one step the lab took (including `CARD_DESTROYED`, a card shredded) | `lab_job:update` |
+| `POST /admin/lab-jobs/:id/reprint` | Queue a new job card for a lost or damaged one, `{ reason: "lost" \| "damaged" }`, from `ready` to QC | `lab_job:update` |
 | `POST /admin/lab-jobs/:id/ops-actions` | Hold and release; an outside lab's invoice; writing off a lab quote | `lab_job_ops:update` |
 | `POST /admin/lab-jobs/:id/rx-changed` | A changed prescription on a job in production | `lab_job_ops:update` |
 | `POST /admin/lab-jobs/:id/retry` | Rebuild a packet, as before | `lab_job_ops:update` |
 | `POST /admin/lab-jobs/:id/warranty-remake` | Fetch the prescription back into a labelled or delivered job's packet and start a remake | `lab_job_ops:update` |
+
+**Job cards** (spec PHASE-1-SPEC.md 3, 4). The print agent (`apps/print-agent`,
+a small Node service on the lab computer) polls three routes outside
+`/admin`, with their own bearer secret `LMS_PRINT_AGENT_SECRET` (unset or
+short answers 503; no other secret opens them): `GET /lab-print/pending`
+(up to 20 cards, built from the current packet), `POST
+/lab-print/:id/done` and `POST /lab-print/:id/failed` (`paper_out`,
+`offline` or `other`). Each poll voids stale cards (packet changed,
+unusable, job cancelled, or an `auto`/`replacement` card whose job left
+`ready`), queues a first or replacement card for every job at `ready`
+that can have one (`ensureCards`: packet usable, lens stocked, frame
+traced, not held), and claims each card it sends in one atomic update.
+`lab_print` stores no card content and no SKU, only a SHA-256 of the
+packet (less `submitted_at`) to bind the card to it; the retention job
+overwrites it with `redacted` once the prescription is blanked
+(`redactPrintHashes`, every pass), and a card is never claimed for a
+blanked or cancelled job. Printing records `PACKET_PRINTED` and leaves the
+job at `ready`: nothing reaches the customer until Pick.
+
+`on_paper` says whether a card may exist on paper: true while it was sent
+more times (`sends`) than the agent said a send did not print
+(`failures`), and once it printed. "Pull and shred card" and
+"Replace card" go by it, so nobody hunts for a card that never printed,
+and a card sent before Pack (which shreds it) is not counted. A packet that only fails to hand off, or waits for its prescription,
+holds its cards back (never voids them), so a Retry of the same packet
+keeps its card; a card is voided when the stored packet differs, the
+prescription is blanked, the job is cancelled, or its prescription changes:
+RX_CHANGED voids every card of the job in its own transaction, so the board
+and the job screen say "Pull the old card" while the packet is still being
+rebuilt, and a new card prints after it even if the packet comes out the
+same. Only failures with code
+`other` count toward the 5 attempts: a printer offline or out of paper is
+not the card's fault. No card is sent more than 10 times in all. Stale
+cards are swept on every poll and every minute by the readiness job, so
+the board learns of a card to shred or replace while the printer is down.
+A reprint or warranty card is never sent once the job is packed. A
+CARD_DESTROYED clears a card's shred or replace once recorded after the
+card was sent and became wrong (voided, or its job cancelled). One card of
+a job is out at a time, whatever its kind; a failed card steps aside for a
+waiting reprint, and one of the same packet that may be in the tray is
+closed as printed. A card whose `done` lands for a packed job is voided,
+so the job asks for it to be shredded: a delivered or cancelled job stays
+on the board in "Pull and shred card" until CARD_DESTROYED, and a job in
+production carries a card badge in its stage's column. A sent card blocks
+the job's other cards only while it waits for its report (2 minutes). A card sent 10 times with no report
+is moved to failed by the sweep. The agent does not report a send that
+timed out (the printer may still print it): the card stays on paper and
+is offered again after the wait. A claim checks, in the same statement, that the job
+row is as the poll read it (`updated_at`). A new card closes the job's
+failed ones; a printed card closes older failed ones. A
+sent card whose job a person moved on from `ready` is closed as printed,
+not voided. A warranty remake (REMAKE_STARTED from `labelled` or
+`delivered`, by any route) gets its card on the next poll, unless a card of
+any kind (a reprint) was queued for it. A reprint keeps
+who asked for it (`requested_by`). Card times are the backend's clock, like
+production events, never the database's.
+
+The board shows "Replace card", "Pull and shred card" and "Card not
+printed" for a job at `ready` (a job in production stays in its stage's
+queue; its job screen says what is wrong with its card), and every lab
+screen says when the printer went offline. The agent asks for cards only
+while its printer is ready, and pauses a minute after a printer failure,
+and reports the cards of a batch it could not print as failed, so none
+is left counted as on paper.
+
+**"Mark printed" needs a printed card.** PRINTED is refused by the writer
+unless a card of the job is `done` for its packet as stored now
+(`hasPrintedCard`; not one voided, or shredded at Pack). The job screen
+then leaves the button out and says why. So nothing leaves `ready` without
+the print agent: with the printer down the lab cannot start new jobs (jobs
+already in production are not affected). A job for which no card prints by
+itself (released by a person with its lens not stocked or its frame not
+traced) gets one with "Reprint card".
+
+**A deliberate change to the packet rule:** a look at a prescription is
+recorded against a person, **or against the print agent** (system actor
+`print-agent`, key `print:<card id>`) for a card it was sent. The record is
+made before the card's content leaves the server, once per card however
+often it is offered again.
 
 **Readiness holds** (spec PHASE-1-SPEC.md 2.3.5, 2.5). The scheduled job
 `src/jobs/lab-readiness.ts` runs every minute. A job at `ready` whose lens

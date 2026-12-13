@@ -46,6 +46,9 @@ export const OVERDUE_WAITING_HOURS: Record<string, number> = {
   waiting_rx: 3 * 24,
   lens_not_stocked: BENCH_HOURS,
   frame_not_traced: BENCH_HOURS,
+  pull_and_shred: BENCH_HOURS,
+  replace_card: BENCH_HOURS,
+  card_not_printed: BENCH_HOURS,
 };
 
 /**
@@ -58,6 +61,9 @@ export const NEEDS_OPS_COLUMNS: ReadonlySet<string> = new Set([
   "waiting_rx",
   "lens_not_stocked",
   "frame_not_traced",
+  "pull_and_shred",
+  "replace_card",
+  "card_not_printed",
   "on_hold",
 ]);
 
@@ -75,6 +81,10 @@ export type BoardRow = {
    *  for a job at `ready`; absent when not checked. */
   lens_not_stocked?: boolean;
   frame_traced?: boolean;
+  /** Card flags (`cardFlagsOf`), passed in by the caller; absent when not read. */
+  card_shred?: boolean;
+  card_replace?: boolean;
+  card_not_printed?: boolean;
 };
 
 /**
@@ -94,6 +104,9 @@ export type BoardRow = {
  */
 export function boardColumn(job: BoardRow): string {
   if (job.cut_question_pending) return "question";
+  // A cancelled or delivered job is on the board only for a printed card
+  // to shred (spec 3.3).
+  if ((job.stage === "cancelled" || job.stage === "delivered") && job.card_shred) return "pull_and_shred";
   const notStarted = job.stage === null || job.stage === "ready";
   if (notStarted && job.status === "failed") return "packet_failed";
   if (notStarted && job.status === "pending_rx") return "waiting_rx";
@@ -102,6 +115,16 @@ export function boardColumn(job: BoardRow): string {
     const atReady = job.stage === "ready";
     if (job.hold_kind === "lens_not_stocked" || (atReady && job.lens_not_stocked === true)) return "lens_not_stocked";
     if (job.hold_kind === "frame_not_traced" || (atReady && job.frame_traced === false)) return "frame_not_traced";
+  }
+  // Cards (spec 3.3, 4.7), for a job at `ready` only: the old card of a
+  // changed prescription first, then any printed card to find and shred,
+  // then one that never printed. A job already in production stays in its
+  // stage's queue, where the bench works it; the job screen says what is
+  // wrong with its card.
+  if (job.stage === "ready") {
+    if (job.card_replace) return "replace_card";
+    if (job.card_shred) return "pull_and_shred";
+    if (job.card_not_printed) return "card_not_printed";
   }
   if (job.on_hold) return "on_hold";
   return job.stage ?? "none";

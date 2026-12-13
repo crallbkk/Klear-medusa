@@ -4,6 +4,7 @@ import {
   BOARD_COLUMNS,
   bahtToSatang,
   buildDetail,
+  cardBadge,
   eventSummary,
   failureMessage,
   formatBaht,
@@ -65,6 +66,7 @@ const TYPED: Record<string, { values: Record<string, string>; on: JobState }> = 
   LENS_CUT_CONFIRMED: { values: {}, on: state("cancelled", { cut_question_pending: true }) },
   LAB_INVOICED: { values: { invoiced: "1300" }, on: state("received_from_lab") },
   NOTE: { values: { text: "called the lab" }, on: state("edged") },
+  CARD_DESTROYED: { values: {}, on: state("cancelled") },
   HOLD: { values: { reason: "customer asked" }, on: state("edged") },
   RELEASE: { values: {}, on: state("edged", { on_hold: true }) },
   // The quote is chosen on the screen (its row's button), not typed.
@@ -431,5 +433,24 @@ describe("a packet on the screen", () => {
     expect(packetIsCurrent(null, { updated_at: stamp }, true)).toBe(false);
     expect(packetIsCurrent(stamp, {}, true)).toBe(false);
     expect(packetIsCurrent("nonsense", { updated_at: "nonsense" }, true)).toBe(false);
+  });
+});
+
+describe("cardBadge", () => {
+  const q = (over: object) => ({ id: "j", status: "submitted", stage: "packed", stage_version: 1, remake_count: 0, on_hold: false, cut_question_pending: false, column: "packed", overdue: false, ...over });
+  it("warns on a job in production, where the column does not", () => {
+    expect(cardBadge(q({ card_shred: true }))).toBe("Shred card");
+    expect(cardBadge(q({ card_replace: true, card_shred: true }))).toBe("Replace card");
+    expect(cardBadge(q({ stage: "edged", column: "edged", card_not_printed: true }))).toBe("Card not printed");
+    expect(cardBadge(q({}))).toBeNull();
+  });
+  it("says to pull the old card while a changed prescription is rebuilt", () => {
+    for (const status of ["pending_rx", "failed"]) {
+      expect(cardBadge(q({ stage: "ready", column: "waiting_rx", status, card_replace: true, card_shred: true }))).toBe("Pull the old card");
+    }
+  });
+  it("says nothing where the column already says it", () => {
+    expect(cardBadge(q({ column: "pull_and_shred", card_shred: true }))).toBeNull();
+    expect(cardBadge(q({ column: "card_not_printed", card_not_printed: true }))).toBeNull();
   });
 });

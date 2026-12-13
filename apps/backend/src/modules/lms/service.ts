@@ -10,6 +10,8 @@ import LabReleaseWindow from "./models/lab-release-window";
 import LabUsageRelease from "./models/lab-usage-release";
 import LabTotalDay from "./models/lab-total-day";
 import LensStockSnapshot from "./models/lens-stock-snapshot";
+import LabPrint from "./models/lab-print";
+import LabPrintAgent from "./models/lab-print-agent";
 import { addDays, dueWindows, releaseWeekday, type ReleaseWindow } from "./release";
 import { packetProblem, reportFrom } from "./board";
 import {
@@ -21,9 +23,11 @@ import {
 } from "./types";
 import { UnimplementedLabProvider } from "./providers/_unimplemented";
 import { isSubmissionInFlight } from "./rx-retention";
+import { stableJson } from "./stable-json";
 import { projectedState, type ProjectionColumns } from "./projection";
 import { deliverProjection } from "./projection-sender";
 import { lensNotStocked } from "./readiness";
+import { packetHash } from "./card";
 import {
   ACTIONS,
   STAGE_ACTIONS,
@@ -411,6 +415,74 @@ const PATCHABLE = [
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 type Sql = { execute: (sql: string, params?: unknown[]) => Promise<any[]> };
 
+/** Kept as a literal in SQL; must equal `MAX_PRINT_ATTEMPTS` in card.ts. */
+export const MAX_PRINT_ATTEMPTS_SQL = 5;
+/** Must equal `MAX_CARD_SENDS` in card.ts. */
+export const MAX_CARD_SENDS_SQL = 10;
+/** `REPRINT_STAGES` in card.ts, as SQL: the stages a reprint or warranty
+ *  card may be sent at. */
+export const REPRINT_STAGES_SQL =
+  "('ready', 'printed', 'lens_issued', 'sent_to_lab', 'received_from_lab', 'edged', 'mounted', 'qc_failed', 'qc_passed')";
+/** Why PRINTED is refused with no printed card (`PRINTED_CARD_SQL`). */
+const NO_PRINTED_CARD =
+  "no card has printed for this job's current prescription; check the card printer, or press Reprint card";
+/** A printed card of this job for this packet, still in the tray: confirmed
+ *  by the agent, not voided, and not shredded at Pack since. A failed card
+ *  closed as printed because it MAY be in the tray (`queueCard`,
+ *  `markCardDone`) keeps its failure code and does not count. Parameters:
+ *  the job's id, the packet's hash. */
+const PRINTED_CARD_SQL = `exists (
+  select 1 from "lab_print" p
+   where p."lab_job_id" = ? and p."packet_hash" = ? and p."status" = 'done' and p."failure_code" is null and p."deleted_at" is null
+     and not exists (select 1 from "production_event" k where k."lab_job_id" = p."lab_job_id" and k."action" = 'PACKED'
+                       and k."created_at" > coalesce(p."done_at", p."fetched_at")))`;
+/** `REOFFER_AFTER_MS` in `card.ts` (2 minutes): a sent card not confirmed
+ *  this long is offered again. */
+export const REOFFER_AFTER_MS_SQL = 2 * 60_000;
+
+export type OpenCardRow = {
+  id: string;
+  lab_job_id: string;
+  kind: string;
+  status: string;
+  packet_hash: string;
+  attempts: number;
+  sends: number;
+  fetched_at: Date | null;
+  on_paper: boolean;
+  created_at: Date;
+  stage: string | null;
+  job_status: string;
+  /** The job row's `updated_at` as read: the claim checks it is unchanged,
+   *  so a packet stored or blanked since this read is never sent. */
+  job_updated_at: Date;
+  rx_redacted_at: Date | null;
+  on_hold: boolean;
+  cut_question_pending: boolean;
+  packet_snapshot: Record<string, unknown> | null;
+  frame_product_id: string | null;
+};
+
+export type CardCandidateRow = {
+  id: string;
+  frame_product_id: string | null;
+  packet_snapshot: Record<string, unknown> | null;
+  /** `packed_out`: printed before the job was last packed, so Pack shredded it. */
+  cards: Array<{ kind: string; status: string; packet_hash: string; on_paper: boolean; packed_out: boolean }>;
+};
+
+export type WarrantyCandidateRow = {
+  id: string;
+  packet_snapshot: Record<string, unknown> | null;
+};
+
+export type CardFlags = {
+  card_shred: boolean;
+  card_replace: boolean;
+  card_not_printed: boolean;
+  card_failure_code: string | null;
+};
+
 /** The columns the retention sweep needs — deliberately NOT the snapshot. */
 export type LabJobRetentionRow = Pick<
   LabJobRow,
@@ -454,6 +526,8 @@ class LmsModuleService extends MedusaService({
   LabUsageRelease,
   LabTotalDay,
   LensStockSnapshot,
+  LabPrint,
+  LabPrintAgent,
 }) {
   private readonly provider: ILabProvider = new UnimplementedLabProvider();
 
@@ -1210,6 +1284,18 @@ class LmsModuleService extends MedusaService({
       };
       const effect = decide(state, action, input.detail ?? {});
 
+      // Production starts from the card: no printed card for the packet as
+      // it is now, no start. Read under the job's lock, which every packet
+      // write takes, so the packet cannot change before this commits.
+      if (action === "PRINTED") {
+        const [row] = await em.execute(`select "packet_snapshot" from "lab_job" where "id" = ?`, [job_id]);
+        const [card] = await em.execute(`select ${PRINTED_CARD_SQL} as "printed"`, [
+          job_id,
+          packetHash(row.packet_snapshot),
+        ]);
+        if (card.printed !== true) throw new ProductionError("not_allowed", NO_PRINTED_CARD);
+      }
+
       // The quote a write-off or an invoice lands on, read before anything
       // is written so the event can say which. Quotes are written only
       // here, under the job's lock, so what is read stays true until the
@@ -1371,6 +1457,19 @@ class LmsModuleService extends MedusaService({
         throw new ProductionError(
           "conflict",
           "the job changed while the action was being recorded; try again",
+        );
+      }
+
+      // A changed prescription makes every card of the job wrong, at once
+      // and for good: the job asks for the old one to be pulled while the
+      // packet is still being rebuilt, and a card shredded in that window
+      // is never taken for the job's card, even if the rebuild turns out
+      // the same packet (a new card prints either way).
+      if (action === "RX_CHANGED") {
+        await em.execute(
+          `update "lab_print" set "status" = 'void', "voided_at" = ?, "updated_at" = ?
+            where "lab_job_id" = ? and "deleted_at" is null and "status" in ('waiting', 'fetched', 'failed', 'done')`,
+          [now, now, job_id],
         );
       }
 
@@ -1944,10 +2043,13 @@ class LmsModuleService extends MedusaService({
    * never reached production because its packet failed or its prescription
    * has not arrived.
    */
-  async listQueue(): Promise<LabJobQueueRow[]> {
+  async listQueue(alsoIds: string[] = []): Promise<LabJobQueueRow[]> {
     const rows = (await this.listLabJobs(
       {
         $or: [
+          // Jobs the caller asks for whatever their stage: a cancelled job
+          // whose printed card must still be shredded (spec 3.3).
+          ...(alsoIds.length > 0 ? [{ id: alsoIds }] : []),
           { stage: [...QUEUE_STAGES] },
           { cut_question_pending: true },
           // Not in production yet and stuck before it: the packet failed
@@ -2318,6 +2420,487 @@ class LmsModuleService extends MedusaService({
     return rows.length > 0;
   }
 
+  // ─── Job cards (spec PHASE-1-SPEC.md 3, 4) ─────────────────────────────
+  // Every card time is the backend's clock (`at`), never the database's
+  // now(): they are compared with production events (pack, cancel, shred),
+  // which the backend stamps, and the two clocks can differ by seconds.
+  // SQL only. The rules (which card is stale, which job can have one) are
+  // in `print-queue.ts`, which also reads the frame's trace slot (Query).
+
+  /** Runs `fn` with the module's SQL connection. */
+  private async sql<T>(fn: (em: Sql) => Promise<T>): Promise<T> {
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    return (this as any).baseRepository_.transaction(fn);
+  }
+
+  /** Record that the print agent asked for work now; returns the time. */
+  async recordPrintAgentPoll(now: Date): Promise<void> {
+    await this.sql((em) =>
+      em.execute(
+        `insert into "lab_print_agent" ("id", "last_poll_at") values ('agent', ?)
+         on conflict ("id") do update set "last_poll_at" = excluded."last_poll_at", "updated_at" = now()`,
+        [now],
+      ),
+    );
+  }
+
+  /** When the print agent last asked for work, or null if it never has. */
+  async printAgentLastPoll(): Promise<Date | null> {
+    const rows = await this.sql((em) => em.execute(`select "last_poll_at" from "lab_print_agent" where "id" = 'agent'`));
+    return rows[0]?.last_poll_at ? new Date(rows[0].last_poll_at) : null;
+  }
+
+  /**
+   * Cards not yet finished (waiting, fetched, or failed), and printed ones
+   * of a job still at `ready` (the card in the tray, voided if its
+   * prescription changes), with what the staleness rule reads of their job
+   * (spec 4.5). Includes the packet, to hash it; nothing here leaves the
+   * server but the verdict.
+   */
+  async openCards(): Promise<OpenCardRow[]> {
+    return this.sql((em) =>
+      em.execute(
+        `select p."id", p."lab_job_id", p."kind", p."status", p."packet_hash", p."attempts", p."sends", p."fetched_at", p."on_paper", p."created_at",
+                j."stage", j."status" as "job_status", j."updated_at" as "job_updated_at",
+                j."rx_redacted_at", j."on_hold", j."cut_question_pending",
+                j."packet_snapshot", j."frame_product_id"
+           from "lab_print" p join "lab_job" j on j."id" = p."lab_job_id"
+          -- A printed card is checked while its job is in production too: a
+          -- packet rebuilt after the job moved on makes it wrong (shred).
+          where (p."status" in ('waiting', 'fetched', 'failed') or (p."status" = 'done' and j."stage" in ${REPRINT_STAGES_SQL}))
+            and p."deleted_at" is null
+          order by p."created_at", p."id"`,
+      ),
+    );
+  }
+
+  /**
+   * Close sent cards whose auto or replacement job a person moved on from
+   * `ready` before the agent confirmed them: the card went out and is
+   * presumably the one in the tray, so it is not voided (which would ask
+   * for it to be shredded) but marked done.
+   */
+  async settleCards(ids: string[], at: Date = new Date()): Promise<void> {
+    if (ids.length === 0) return;
+    await this.sql((em) =>
+      em.execute(
+        `update "lab_print" set "status" = 'done', "done_at" = coalesce("done_at", ?), "updated_at" = ?
+          where "id" in (${ids.map(() => "?").join(", ")}) and "status" in ('fetched', 'failed') and "on_paper"`,
+        [at, at, ...ids],
+      ),
+    );
+  }
+
+  /** Void these cards: not yet finished, or printed (a printed card voided
+   *  keeps `on_paper`, so the board asks for it to be found). */
+  async voidCards(ids: string[], at: Date = new Date()): Promise<void> {
+    if (ids.length === 0) return;
+    await this.sql((em) =>
+      em.execute(
+        `update "lab_print" set "status" = 'void', "voided_at" = ?, "updated_at" = ?
+          where "id" in (${ids.map(() => "?").join(", ")}) and "status" in ('waiting', 'fetched', 'failed', 'done')`,
+        [at, at, ...ids],
+      ),
+    );
+  }
+
+  /**
+   * Sent cards at the send limit whose report never came: never offered
+   * again, so moved to `failed` ("Card not printed"), which frees the job
+   * for a reprint (a live card would block it) and lets a printed card
+   * close it. Keeps `on_paper`: one of its sends may have printed.
+   */
+  async expireCards(ids: string[], at: Date = new Date()): Promise<void> {
+    if (ids.length === 0) return;
+    await this.sql((em) =>
+      em.execute(
+        `update "lab_print" set "status" = 'failed', "failure_code" = coalesce("failure_code", 'other'), "updated_at" = ?
+          where "id" in (${ids.map(() => "?").join(", ")}) and "status" = 'fetched' and "sends" >= ${MAX_CARD_SENDS_SQL}`,
+        [at, ...ids],
+      ),
+    );
+  }
+
+  /**
+   * Jobs at `ready` that may get their first or a replacement card (spec
+   * 3.1.1): packet usable, not on hold, no cut question. With the packet,
+   * to hash it and check its lens stock, and the cards each already has.
+   */
+  async cardCandidates(): Promise<CardCandidateRow[]> {
+    return this.sql((em) =>
+      em.execute(
+        `select j."id", j."frame_product_id", j."packet_snapshot",
+                coalesce((select json_agg(json_build_object('kind', p."kind", 'status', p."status", 'packet_hash', p."packet_hash", 'on_paper', p."on_paper",
+                                   'packed_out', exists (select 1 from "production_event" k where k."lab_job_id" = j."id" and k."action" = 'PACKED'
+                                                           and k."created_at" > coalesce(p."done_at", p."fetched_at"))))
+                            from "lab_print" p where p."lab_job_id" = j."id" and p."deleted_at" is null), '[]'::json) as "cards"
+           from "lab_job" j
+          where j."deleted_at" is null and j."stage" = 'ready' and not j."on_hold" and not j."cut_question_pending"
+            and j."status" in ('queued', 'submitting', 'submitted') and j."rx_redacted_at" is null
+          order by j."stage_since", j."id"`,
+      ),
+    );
+  }
+
+  /**
+   * Jobs in production with a warranty remake started (REMAKE_STARTED from
+   * `labelled` or `delivered`, by any route) and no card of any kind since
+   * (spec 3.1.6.2; a reprint pressed for the remake is its card): the
+   * first card was shredded at Pack. Self-healing: a
+   * card that could not be queued, or was voided while the packet was
+   * unusable, is queued on a later poll once the packet is usable.
+   */
+  async warrantyCandidates(): Promise<WarrantyCandidateRow[]> {
+    return this.sql((em) =>
+      em.execute(
+        `select j."id", j."packet_snapshot"
+           from "lab_job" j
+           join lateral (
+             select max(e."created_at") as "at" from "production_event" e
+              where e."lab_job_id" = j."id" and e."action" = 'REMAKE_STARTED'
+                and e."from_stage" in ('labelled', 'delivered')
+           ) r on r."at" is not null
+          where j."deleted_at" is null
+            -- Not at ready: a job sent back there (a changed prescription)
+            -- gets its card from cardCandidates, never a second one here.
+            and j."stage" in ('printed', 'lens_issued', 'sent_to_lab', 'received_from_lab', 'edged', 'mounted', 'qc_failed', 'qc_passed')
+            and j."status" in ('queued', 'submitting', 'submitted') and j."rx_redacted_at" is null
+            and not exists (
+              select 1 from "lab_print" p
+               where p."lab_job_id" = j."id" and p."deleted_at" is null
+                 and p."created_at" >= r."at" and (p."status" <> 'void' or p."on_paper"))
+          order by r."at", j."id"
+          limit 200`,
+      ),
+    );
+  }
+
+  /**
+   * Queue a card. Any card of the job that failed is closed first: the new
+   * card replaces it, and two cards for one job must never be offered (a
+   * failed card re-claimed beside a live one of its kind would break the
+   * one-live-card rule and every poll after it). "On conflict do nothing":
+   * a live card of this kind already there (a second poll at the same
+   * moment) is not an error, so a race can never make a poll fail (spec
+   * 4.5.4). Returns the new card's id, or null when one was already live.
+   */
+  async queueCard(
+    jobId: string,
+    kind: string,
+    hash: string,
+    reason: string | null = null,
+    requestedBy: string | null = null,
+    at: Date = new Date(),
+  ): Promise<string | null> {
+    const id = generateEntityId(undefined, "labprint");
+    const rows = await this.sql((em) =>
+      em.execute(
+        // A new card closes the job's failed ones, only once it is in (a
+        // refused insert, blanked job or live card, changes nothing).
+        `with "ins" as (
+           insert into "lab_print" ("id", "lab_job_id", "kind", "reprint_reason", "requested_by", "status", "packet_hash", "created_at", "updated_at")
+           select ?, ?, ?, ?, ?, 'waiting', ?, ?, ?
+            where exists (select 1 from "lab_job" j where j."id" = ? and j."rx_redacted_at" is null)
+           on conflict do nothing returning "id"
+         ), "closed" as (
+           update "lab_print" set
+              "status" = case when "on_paper" and "packet_hash" = ? then 'done' else 'void' end,
+              "done_at" = case when "on_paper" and "packet_hash" = ? then ? else "done_at" end,
+              "voided_at" = case when "on_paper" and "packet_hash" = ? then "voided_at" else ? end, "updated_at" = ?
+            where "lab_job_id" = ? and "status" = 'failed' and "deleted_at" is null and exists (select 1 from "ins")
+         )
+         select "id" from "ins"`,
+        [id, jobId, kind, reason, requestedBy, hash, at, at, jobId, hash, hash, at, hash, at, at, jobId],
+      ),
+    );
+    return rows[0]?.id ?? null;
+  }
+
+  /**
+   * Claim a card for this poll: mark it sent now. Atomic, so two polls at
+   * once cannot both send it: only a card still due (waiting, failed
+   * under the attempt limit, or fetched and unconfirmed for 2 minutes)
+   * moves. False if another poll claimed it, or it was voided or finished.
+   */
+  async markCardFetched(id: string, jobUpdatedAt: Date, at: Date = new Date()): Promise<boolean> {
+    // Also checked here, in the same statement: the job row is as the poll
+    // read it (`updated_at`: a packet stored, changed or blanked since must
+    // not go out as read), its packet usable, the job not cancelled, and no
+    // other live card of the job's kind (a failed card is never re-sent
+    // beside one).
+    const rows = await this.sql((em) =>
+      em.execute(
+        `update "lab_print" p set "status" = 'fetched', "fetched_at" = ?, "sends" = p."sends" + 1, "on_paper" = true, "updated_at" = ?
+          where p."id" = ? and p."deleted_at" is null and (
+            p."status" = 'waiting'
+            or (p."status" = 'failed' and p."attempts" < ${MAX_PRINT_ATTEMPTS_SQL})
+            or (p."status" = 'fetched' and p."fetched_at" <= ?))
+            and p."sends" < ${MAX_CARD_SENDS_SQL}
+            and exists (select 1 from "lab_job" j where j."id" = p."lab_job_id"
+                          and date_trunc('milliseconds', j."updated_at") = date_trunc('milliseconds', ?::timestamptz)
+                          and j."status" in ('queued', 'submitting', 'submitted')
+                          and j."rx_redacted_at" is null and not j."on_hold" and not j."cut_question_pending"
+                          and (case when p."kind" in ('auto', 'replacement') then j."stage" = 'ready'
+                                    else j."stage" in ${REPRINT_STAGES_SQL} end))
+            -- One card of a job out at a time, whatever its kind; and a
+            -- failed card steps aside for any waiting card of its job (a
+            -- reprint asked for since; the unique index allows one live
+            -- card per kind).
+            and not exists (select 1 from "lab_print" q where q."lab_job_id" = p."lab_job_id" and q."id" <> p."id" and q."deleted_at" is null
+                              and ((q."status" = 'fetched' and q."fetched_at" > ?)
+                                   or (q."status" = 'waiting' and (q."kind" = p."kind" or p."status" = 'failed'))))
+          returning p."id"`,
+        // A sent card blocks the others only while it waits for its report:
+        // two left fetched (overlapping polls) must never lock each other.
+        [at, at, id, new Date(at.getTime() - REOFFER_AFTER_MS_SQL), jobUpdatedAt, new Date(at.getTime() - REOFFER_AFTER_MS_SQL)],
+      ),
+    );
+    return rows.length > 0;
+  }
+
+  /** A claimed card was not sent after all (its print could not be
+   *  recorded): this send does not count, and the card is on paper only if
+   *  an earlier send may have printed. Offered again after the wait. */
+  async unclaimCard(id: string, at: Date = new Date()): Promise<void> {
+    await this.sql((em) =>
+      em.execute(
+        `update "lab_print" set "sends" = greatest("sends" - 1, 0), "on_paper" = (greatest("sends" - 1, 0) > "failures"), "updated_at" = ?
+          where "id" = ? and "status" = 'fetched'`,
+        [at, id],
+      ),
+    );
+  }
+
+  /**
+   * The agent says a card printed. Idempotent: `done` twice changes nothing
+   * more. A card voided after it was fetched stays void, with the time it
+   * printed. The job now has a card on paper, so any older card of it that
+   * failed is closed (no "Card not printed" for it, and it is never sent).
+   * Returns false for an unknown id, or one never sent.
+   */
+  async markCardDone(id: string, at: Date = new Date()): Promise<boolean> {
+    const rows = await this.sql((em) =>
+      em.execute(
+        `with "d" as (
+           -- Printed for a job already packed (or cancelled): a wrong card
+           -- in the tray, voided so the job asks for it to be shredded.
+           update "lab_print" p set
+              "status" = case when p."status" = 'done' then 'done'
+                              when p."status" = 'void'
+                                or not exists (select 1 from "lab_job" j where j."id" = p."lab_job_id"
+                                                 and j."stage" in ${REPRINT_STAGES_SQL}) then 'void' else 'done' end,
+              "voided_at" = case when p."status" in ('void', 'done')
+                                or exists (select 1 from "lab_job" j where j."id" = p."lab_job_id"
+                                             and j."stage" in ${REPRINT_STAGES_SQL}) then p."voided_at" else ? end,
+              "done_at" = coalesce(p."done_at", ?), "on_paper" = true, "updated_at" = ?,
+              -- Confirmed: an earlier failed send no longer counts against it.
+              "failure_code" = null
+            where p."id" = ? and p."fetched_at" is not null and p."deleted_at" is null
+            returning "id", "lab_job_id", "created_at", "packet_hash"
+         ), "closed" as (
+           -- A failed card of the same packet that may be in the tray is
+           -- a good card: closed as printed, not flagged to shred.
+           update "lab_print" o set
+              "status" = case when o."on_paper" and o."packet_hash" = d."packet_hash" then 'done' else 'void' end,
+              "done_at" = case when o."on_paper" and o."packet_hash" = d."packet_hash" then ? else o."done_at" end,
+              "voided_at" = case when o."on_paper" and o."packet_hash" = d."packet_hash" then o."voided_at" else ? end,
+              "updated_at" = ?
+             from "d" where o."lab_job_id" = d."lab_job_id" and o."id" <> d."id"
+              and o."status" = 'failed' and o."created_at" <= d."created_at"
+            returning o."id"
+         )
+         select "id" from "d"`,
+        [at, at, at, id, at, at, at],
+      ),
+    );
+    return rows.length > 0;
+  }
+
+  /**
+   * The agent says a send did not print. Only a fetched card can fail;
+   * returns false otherwise. The card stays "may be on paper" if an
+   * earlier send may have printed (its `done` lost). Only `other` counts
+   * toward the 5 attempts: a printer offline or out of paper is not the
+   * card's fault, and it prints once the printer is back (spec 4.5.5).
+   */
+  async markCardFailed(id: string, code: string, at: Date = new Date()): Promise<boolean> {
+    const rows = await this.sql((em) =>
+      em.execute(
+        // A card voided since it was sent stays void; its report still
+        // says whether it is on paper (no card to find if it never printed).
+        `update "lab_print" set "status" = case when "status" = 'void' then 'void' else 'failed' end, "failure_code" = ?,
+            "attempts" = "attempts" + (case when ? = 'other' then 1 else 0 end),
+            "failures" = "failures" + 1, "on_paper" = ("sends" > "failures" + 1), "updated_at" = ?
+          -- On a void card while a send is still unreported (sends >
+          -- failures): a replayed report beyond that changes nothing.
+          where "id" = ? and ("status" = 'fetched'
+                              or ("status" = 'void' and "fetched_at" is not null and "done_at" is null and "sends" > "failures"))
+          returning "id"`,
+        [code, code, at, id],
+      ),
+    );
+    return rows.length > 0;
+  }
+
+  /**
+   * What the board needs to know about each job's cards (spec 3.3, 4.7):
+   *   shred: a card that may be on paper (`on_paper`) must be found and
+   *     shredded: the job was cancelled, or the card was voided after it
+   *     was sent; and no CARD_DESTROYED was recorded since. A card sent
+   *     before the job was packed is not counted: Pack shreds it (3.1.6.2);
+   *   replace: the same, for a job at `ready` whose card on paper was
+   *     voided (its prescription changed): the old card in the tray must
+   *     go, the new one says "Replaces earlier card". RX_CHANGED voids the
+   *     cards itself, so this is true while the packet is rebuilt;
+   *   not_printed: a card not confirmed 5 minutes after it was queued, or
+   *     one that failed 5 times (with its failure code), or a job at
+   *     `ready` able to work for 5 minutes with no card at all.
+   * Flags only: no SKU, no packet.
+   */
+  async cardFlagsOf(ids: string[], now: Date): Promise<Map<string, CardFlags>> {
+    const out = new Map<string, CardFlags>();
+    if (ids.length === 0) return out;
+    const since = new Date(now.getTime() - 5 * 60_000);
+    const rows: Array<{
+      id: string;
+      shred: boolean;
+      replace: boolean;
+      not_printed: boolean;
+      failure_code: string | null;
+    }> = await this.sql((em) =>
+      em.execute(
+        `with destroyed as (
+           select "lab_job_id", max("created_at") as "at" from "production_event"
+            where "action" = 'CARD_DESTROYED' and "lab_job_id" in (${ids.map(() => "?").join(", ")})
+            group by "lab_job_id"
+         ), cancelled as (
+           select "lab_job_id", max("created_at") as "at" from "production_event"
+            where "action" = 'CANCELLED' and "lab_job_id" in (${ids.map(() => "?").join(", ")})
+            group by "lab_job_id"
+         ), packed as (
+           select "lab_job_id", max("created_at") as "at" from "production_event"
+            where "action" = 'PACKED' and "lab_job_id" in (${ids.map(() => "?").join(", ")})
+            group by "lab_job_id"
+         )
+         select j."id",
+           exists (
+             select 1 from "lab_print" p
+              where p."lab_job_id" = j."id" and p."on_paper" and p."deleted_at" is null
+                and (p."status" = 'void' or j."stage" = 'cancelled')
+                -- Pack shredded what was in the tray; a card that printed
+                -- after it (claimed just before) was not.
+                and (k."at" is null or coalesce(p."done_at", p."fetched_at") > k."at")
+                -- Cleared by a shred recorded once this card was wrong: after
+                -- it was sent and voided, or for a cancelled job after the
+                -- cancel (a sweep may void it later still).
+                and (d."at" is null or d."at" < greatest(p."fetched_at", p."done_at",
+                       case when j."stage" = 'cancelled' then case when p."status" = 'void' and p."voided_at" < coalesce(c."at", p."fetched_at") then p."voided_at"
+                                 else coalesce(c."at", p."fetched_at") end
+                            else coalesce(p."voided_at", p."fetched_at") end))
+           ) as "shred",
+           (j."stage" = 'ready' and exists (
+             select 1 from "lab_print" p
+              where p."lab_job_id" = j."id" and p."on_paper" and p."status" = 'void' and p."deleted_at" is null
+                and (k."at" is null or coalesce(p."done_at", p."fetched_at") > k."at")
+                and (d."at" is null or d."at" < greatest(p."fetched_at", p."done_at", p."voided_at"))
+           )) as "replace",
+           (j."stage" is distinct from 'cancelled' and not j."on_hold" and not j."cut_question_pending" and (
+             exists (
+               select 1 from "lab_print" p
+                where p."lab_job_id" = j."id" and p."deleted_at" is null and p."status" in ('waiting', 'fetched', 'failed')
+                  and (p."created_at" < ? or p."sends" >= ${MAX_CARD_SENDS_SQL}
+                       or (p."status" = 'failed' and p."attempts" >= ${MAX_PRINT_ATTEMPTS_SQL}))
+             )
+             or (j."stage" = 'ready' and j."stage_since" < ?
+                 and j."status" in ('queued', 'submitting', 'submitted') and j."rx_redacted_at" is null
+                 and not exists (select 1 from "lab_print" p where p."lab_job_id" = j."id" and p."deleted_at" is null
+                                   and p."status" in ('waiting', 'fetched', 'failed', 'done')
+                                   -- A printed card from before the job came to this stage still
+                                   -- counts, unless Pack shredded it (RX_CHANGED voids its cards).
+                                   and (p."created_at" >= j."stage_since"
+                                        or (p."status" = 'done' and (k."at" is null or coalesce(p."done_at", p."fetched_at") > k."at")))))
+           )) as "not_printed",
+           (select p."failure_code" from "lab_print" p
+             where p."lab_job_id" = j."id" and p."status" = 'failed' and p."deleted_at" is null
+             order by p."updated_at" desc limit 1) as "failure_code"
+           from "lab_job" j
+           left join destroyed d on d."lab_job_id" = j."id"
+           left join cancelled c on c."lab_job_id" = j."id"
+           left join packed k on k."lab_job_id" = j."id"
+          where j."id" in (${ids.map(() => "?").join(", ")})`,
+        [...ids, ...ids, ...ids, since, since, ...ids],
+      ),
+    );
+    for (const r of rows) {
+      out.set(r.id, {
+        card_shred: r.shred === true,
+        card_replace: r.replace === true,
+        card_not_printed: r.not_printed === true,
+        card_failure_code: r.failure_code ?? null,
+      });
+    }
+    return out;
+  }
+
+  /** Whether a card has printed for this job's packet as given (see
+   *  `PRINTED_CARD_SQL`): without one the writer refuses PRINTED. */
+  async hasPrintedCard(jobId: string, packet: Record<string, unknown> | null): Promise<boolean> {
+    const rows = await this.sql((em) => em.execute(`select ${PRINTED_CARD_SQL} as "printed"`, [jobId, packetHash(packet)]));
+    return rows[0]?.printed === true;
+  }
+
+  /** Cancelled jobs with a card that may be on paper, not shredded at Pack
+   *  and not yet confirmed shredded (spec 3.3): the queue lists them in
+   *  "Pull and shred card". The most recent first. */
+  async cancelledJobsWithCardToShred(): Promise<string[]> {
+    const rows: Array<{ id: string }> = await this.sql((em) =>
+      em.execute(
+        `select j."id" from "lab_job" j
+          where j."stage" in ('cancelled', 'delivered') and j."deleted_at" is null
+            and exists (
+              select 1 from "lab_print" p where p."lab_job_id" = j."id" and p."on_paper" and p."deleted_at" is null
+                and (p."status" = 'void' or j."stage" = 'cancelled')
+                and not exists (select 1 from "production_event" k where k."lab_job_id" = j."id" and k."action" = 'PACKED'
+                                  and k."created_at" > coalesce(p."done_at", p."fetched_at"))
+                -- Shredded after it was sent and the job cancelled: as cardFlagsOf.
+                and not exists (select 1 from "production_event" e where e."lab_job_id" = j."id" and e."action" = 'CARD_DESTROYED'
+                                  and e."created_at" >= greatest(p."fetched_at", p."done_at",
+                                        case when j."stage" = 'cancelled' then (
+                                          select case when p."status" = 'void' and p."voided_at" < max(c."created_at") then p."voided_at"
+                                                      else max(c."created_at") end
+                                            from "production_event" c where c."lab_job_id" = j."id" and c."action" = 'CANCELLED')
+                                        else p."voided_at" end)))
+          order by j."stage_since" desc, j."id"
+          limit 200`,
+      ),
+    );
+    return rows.map((r) => r.id);
+  }
+
+  /**
+   * After the retention job blanked a prescription, overwrite the packet
+   * hash of every card of that job and void the ones not finished: a
+   * SHA-256 of a low-entropy prescription could be guessed back from the
+   * hash. Run on every retention pass, so a pass that failed midway is
+   * caught up by the next. Returns how many cards changed.
+   */
+  async redactPrintHashes(at: Date = new Date()): Promise<number> {
+    const rows = await this.sql((em) =>
+      em.execute(
+        `update "lab_print" p set
+            "packet_hash" = 'redacted',
+            "status" = case when p."status" in ('waiting', 'fetched', 'failed') then 'void' else p."status" end,
+            "voided_at" = case when p."status" in ('waiting', 'fetched', 'failed') then ?::timestamptz else p."voided_at" end,
+            "updated_at" = ?
+           from "lab_job" j
+          where j."id" = p."lab_job_id" and j."rx_redacted_at" is not null and p."packet_hash" <> 'redacted'
+          returning p."id"`,
+        [at, at],
+      ),
+    );
+    return rows.length;
+  }
+
   /** A job's production history, oldest first. */
   async listProductionEventsForJob(jobId: string): Promise<ProductionEventRow[]> {
     return (await this.listProductionEvents(
@@ -2338,21 +2921,6 @@ class LmsModuleService extends MedusaService({
   }
 }
 
-/** JSON with object keys in a fixed order, so equal contents hash equally. */
-function stableJson(value: unknown): string {
-  if (value instanceof Date) return JSON.stringify(value.toISOString());
-  if (Array.isArray(value)) return `[${value.map(stableJson).join(",")}]`;
-  if (value && typeof value === "object") {
-    const o = value as Record<string, unknown>;
-    // A key whose value is undefined is the same request as no key at all.
-    return `{${Object.keys(o)
-      .filter((k) => o[k] !== undefined)
-      .sort()
-      .map((k) => `${JSON.stringify(k)}:${stableJson(o[k])}`)
-      .join(",")}}`;
-  }
-  return JSON.stringify(value) ?? "null";
-}
 
 function productionState(row: Record<string, unknown>): LabJobProductionState {
   return {

@@ -8,6 +8,7 @@ import { frameLineOf } from "../modules/lms/build-packet";
 import { readinessOf } from "../modules/lms/readiness-read";
 import { HOLD_REASON, systemHoldKind } from "../modules/lms/readiness";
 import { captureException } from "../lib/observability/sentry";
+import { sweepCards } from "../modules/lms/print-queue";
 
 /**
  * Every minute: hold a job at `ready` that cannot be made, and release it
@@ -30,6 +31,15 @@ import { captureException } from "../lib/observability/sentry";
  */
 export default async function labReadinessJob(container: MedusaContainer): Promise<void> {
   const lms = container.resolve(LMS_MODULE) as LmsModuleService;
+  // Job cards that went stale while the printer was down (the agent does
+  // not poll then): the board shows them to shred or replace. Never stops
+  // the readiness pass.
+  try {
+    await sweepCards(lms, new Date());
+  } catch (err) {
+    console.error(`[lab-readiness] card sweep failed: ${failureKind(err)}`);
+    captureException(reportableError(err, "lab-readiness"), { tags: { job: "lab-readiness", action: "card-sweep" } });
+  }
   const candidates = await lms.listReadinessCandidates();
   if (candidates.length === 0) return;
 

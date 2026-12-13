@@ -16,6 +16,7 @@ import type { AddressInfo } from "net";
 import { medusaIntegrationTestRunner } from "@medusajs/test-utils";
 import { ContainerRegistrationKeys, Modules } from "@medusajs/framework/utils";
 import { LMS_MODULE } from "../../src/modules/lms/service";
+import { printCard } from "./print-card";
 import healPendingRxJob from "../../src/jobs/heal-pending-rx";
 
 jest.setTimeout(300_000);
@@ -228,6 +229,7 @@ medusaIntegrationTestRunner({
 
         // The Website is down for the next one.
         website.answers.push({ status: 503, body: { ok: false, error: "service unavailable" } });
+        await printCard(lms(), job);
         const row = await lms().retrieveLabJob(job);
         await lms().applyProductionAction({
           job_id: job,

@@ -47,9 +47,16 @@ function job(over: Partial<Job>): Job {
   };
 }
 
-function run(jobs: Job[], opts: { releasedByPerson?: string[]; apply?: jest.Mock; orderItems?: unknown[] } = {}) {
+function run(
+  jobs: Job[],
+  opts: { releasedByPerson?: string[]; apply?: jest.Mock; orderItems?: unknown[]; openCards?: jest.Mock } = {},
+) {
   const apply = opts.apply ?? jest.fn().mockResolvedValue({});
   const lms = {
+    openCards: opts.openCards ?? jest.fn().mockResolvedValue([]),
+    settleCards: jest.fn().mockResolvedValue(undefined),
+    voidCards: jest.fn().mockResolvedValue(undefined),
+    expireCards: jest.fn().mockResolvedValue(undefined),
     listReadinessCandidates: jest.fn().mockResolvedValue(jobs.map(({ packet: _p, ...j }) => j)),
     lensStockOfReadyJobs: jest.fn(async (ids: string[]) => {
       const { lensNotStocked } = jest.requireActual("../../modules/lms/readiness");
@@ -175,6 +182,19 @@ describe("lab-readiness (spec 2.3.5, 2.5)", () => {
     await done;
     expect(apply).toHaveBeenCalledTimes(2);
     expect(console.error).not.toHaveBeenCalled();
+  });
+
+  it("sweeps stale job cards first, even with no job to check, and a failed sweep never stops the pass", async () => {
+    const { done, lms } = run([]);
+    await done;
+    expect(lms.openCards).toHaveBeenCalled();
+
+    const broken = run([job({ packet: UNSTOCKED })], { openCards: jest.fn().mockRejectedValue(new Error("select sph_right")) });
+    await broken.done;
+    expect(broken.apply).toHaveBeenCalledTimes(1);
+    const line = (console.error as jest.Mock).mock.calls.map((c) => c.join(" ")).join("\n");
+    expect(line).toMatch(/card sweep failed/);
+    expect(line).not.toMatch(/sph_right/);
   });
 
   it("logs a reused key as an error, with no prescription or SKU in the line", async () => {

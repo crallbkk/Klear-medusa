@@ -1,0 +1,15 @@
+{
+  "name": "@klear/print-agent",
+  "version": "0.1.0",
+  "private": true,
+  "description": "LMS print agent: polls the backend for job cards and prints them as ZPL on a 4x6 thermal label printer.",
+  "type": "module",
+  "main": "src/main.js",
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "start": "node src/main.js",
+    "test": "node --test"
+  }
+}

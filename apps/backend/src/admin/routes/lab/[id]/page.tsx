@@ -40,10 +40,19 @@ import {
   type LabCost,
   type LabEvent,
   type LabJob,
+  printerOfflineText,
 } from "../../../lib/lab";
 
 type JobResponse = {
-  job: LabJob & { rx_redacted_at?: string | null; next_issue_reason?: string };
+  job: LabJob & {
+    rx_redacted_at?: string | null;
+    next_issue_reason?: string;
+    // The job card (spec 3.3, 4.7).
+    card_shred?: boolean;
+    card_replace?: boolean;
+    card_not_printed?: boolean;
+    card_failure_code?: string | null;
+  };
   events: LabEvent[];
   costs: LabCost[];
   actions: {
@@ -55,8 +64,13 @@ type JobResponse = {
     warranty_remake: boolean;
     /** Quotes the writer would let this person write off. */
     write_off: string[];
+    /** A lost or damaged card can be printed again (spec 4.8). */
+    reprint?: boolean;
+    /** "Mark printed" is held back: no card has printed for this packet. */
+    awaiting_card?: boolean;
   };
   vendors: string[];
+  printer?: { last_poll_at: string | null; offline: boolean };
 };
 
 type Eye = "right" | "left";
@@ -302,7 +316,9 @@ const JobScreen = ({ id }: { id: string }) => {
   const { data, isLoading, isError, error, dataUpdatedAt, refetch } = useQuery({
     queryKey: ["lab-job", id],
     queryFn: () => sdk.client.fetch<JobResponse>(`/admin/lab-jobs/${id}/production`),
-    refetchInterval: 60_000,
+    // A card prints within seconds of the job reaching ready: look sooner
+    // while "Mark printed" waits for it.
+    refetchInterval: (query) => (query.state.data?.actions.awaiting_card ? 10_000 : 60_000),
     // The admin switches this off by default. Here a tab that comes back to
     // the front may be showing a packet that was replaced meanwhile.
     refetchOnWindowFocus: "always",
@@ -375,6 +391,15 @@ const JobScreen = ({ id }: { id: string }) => {
     if (fieldsFor(action).length > 0) {
       setForm(step);
       return;
+    }
+    if (action === "CARD_DESTROYED") {
+      const sure = await prompt({
+        title: "The card was shredded?",
+        description: "The card carries a prescription. Confirm only once it has gone through the shredder.",
+        confirmText: "Yes, shredded",
+        cancelText: "Cancel",
+      });
+      if (!sure) return;
     }
     if (action === "LENS_CUT_CONFIRMED") {
       const sure = await prompt({
@@ -472,6 +497,20 @@ const JobScreen = ({ id }: { id: string }) => {
     onSuccess: () => {
       setShown(null);
       toast.success("The packet was rebuilt from the new prescription. The job is back at Ready.");
+      return reload();
+    },
+    onError: (err) => {
+      toast.error(failureMessage(err));
+      return reload();
+    },
+  });
+
+  const reprint = useMutation({
+    mutationFn: (reason: "lost" | "damaged") =>
+      sdk.client.fetch<{ queued: boolean }>(`/admin/lab-jobs/${id}/reprint`, { method: "POST", body: { reason } }),
+    onSuccess: (result) => {
+      if (result.queued) toast.success("A new card is queued for the card printer.");
+      else toast.info("A reprint for this job is already waiting for the printer.");
       return reload();
     },
     onError: (err) => {
@@ -589,6 +628,42 @@ const JobScreen = ({ id }: { id: string }) => {
             </Text>
           </div>
         ) : null}
+        {printerOfflineText(data.printer) ? (
+          <div className="px-6 py-4">
+            <Text size="small" leading="compact" weight="plus" className="text-ui-fg-error">
+              {printerOfflineText(data.printer)}
+            </Text>
+          </div>
+        ) : null}
+        {job.card_replace ? (
+          <div className="px-6 py-4">
+            <Text size="small" leading="compact" weight="plus" className="text-ui-fg-error">
+              {job.status === "pending_rx" || job.status === "failed"
+                ? "The prescription changed and the new packet is not ready yet. Pull the old card now and shred it. A new card prints once the packet is rebuilt."
+                : 'The prescription changed. Find the old card and shred it; the new card says "Replaces earlier card".'}
+            </Text>
+          </div>
+        ) : job.card_shred ? (
+          <div className="px-6 py-4">
+            <Text size="small" leading="compact" weight="plus" className="text-ui-fg-error">
+              A card for this job may have printed and must not be used: find it and shred it.
+            </Text>
+          </div>
+        ) : null}
+        {actions.awaiting_card ? (
+          <div className="px-6 py-4">
+            <Text size="small" leading="compact">
+              Waiting for a card with the current prescription to print. The job can be marked printed after that.
+            </Text>
+          </div>
+        ) : null}
+        {job.card_not_printed ? (
+          <div className="px-6 py-4">
+            <Text size="small" leading="compact" weight="plus">
+              Card not printed{job.card_failure_code ? ` (${job.card_failure_code.replace(/_/g, " ")})` : ""}. Check the printer, or reprint the card.
+            </Text>
+          </div>
+        ) : null}
         {(job.status === "failed" || job.status === "pending_rx") && job.last_error ? (
           <div className="px-6 py-4">
             <Text size="small" leading="compact" className="text-ui-fg-subtle">
@@ -641,6 +716,16 @@ const JobScreen = ({ id }: { id: string }) => {
             >
               Start warranty remake
             </Button>
+          ) : null}
+          {actions.reprint ? (
+            <>
+              <Button size="small" variant="secondary" disabled={busy || reprint.isPending} onClick={() => reprint.mutate("lost")}>
+                Reprint card: lost
+              </Button>
+              <Button size="small" variant="secondary" disabled={busy || reprint.isPending} onClick={() => reprint.mutate("damaged")}>
+                Reprint card: damaged
+              </Button>
+            </>
           ) : null}
           {actions.retry ? (
             <Button

@@ -4,14 +4,17 @@ import { Badge, Button, Container, Heading, Text } from "@medusajs/ui";
 import { useQuery } from "@tanstack/react-query";
 import { Link } from "react-router-dom";
 import { sdk } from "../../lib/client";
-import { BOARD_COLUMNS, failureMessage, jobTitle, stageLabel, waited, type QueueJob } from "../../lib/lab";
+import { BOARD_COLUMNS, cardBadge, failureMessage, jobTitle, printerOfflineText, stageLabel, waited, type QueueJob } from "../../lib/lab";
 
 type QueueResponse = {
   jobs: QueueJob[];
   counts: Record<string, number>;
   overdue: number;
   truncated: boolean;
+  /** The print agent (spec 4.7.2). */
+  printer?: { last_poll_at: string | null; offline: boolean };
 };
+
 
 /** One job on the board: a link to its screen. */
 const JobRow = ({ job }: { job: QueueJob }) => (
@@ -41,6 +44,11 @@ const JobRow = ({ job }: { job: QueueJob }) => (
           ) : null}
         </div>
         <div className="flex shrink-0 items-center gap-2">
+          {cardBadge(job) ? (
+            <Badge size="2xsmall" color="red">
+              {cardBadge(job)}
+            </Badge>
+          ) : null}
           {job.overdue ? (
             <Badge size="2xsmall" color="red">
               Overdue
@@ -113,6 +121,13 @@ const LabQueuePage = () => {
           </div>
         )}
 
+        {printerOfflineText(data?.printer) ? (
+          <div className="px-6 py-4">
+            <Text size="small" weight="plus" className="text-ui-fg-error">
+              {printerOfflineText(data?.printer)}
+            </Text>
+          </div>
+        ) : null}
         {data?.truncated ? (
           <div className="px-6 py-4">
             <Text size="small" className="text-ui-fg-error">

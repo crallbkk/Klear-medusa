@@ -15,6 +15,7 @@ import http from "http";
 import path from "path";
 import { medusaIntegrationTestRunner } from "@medusajs/test-utils";
 import { Modules } from "@medusajs/framework/utils";
+import { printCard } from "./print-card";
 import {
   ANSWERED_FOR_THE_PAGE,
   LAB_MAY_REACH,
@@ -205,6 +206,7 @@ medusaIntegrationTestRunner({
             detail: { text: "seen" },
           },
           "/admin/lab-jobs/:id/packet": { idempotency_key: "http-test-key-0002" },
+          "/admin/lab-jobs/:id/reprint": { reason: "lost" },
         };
         // Every route on the lab's list, walked from the list itself.
         const answers: Record<string, { status: number; data: any }> = {};
@@ -233,6 +235,7 @@ medusaIntegrationTestRunner({
         expect(answers["GET /admin/lab-queue"].status).toBe(200);
         expect(answers[`GET /admin/lab-jobs/${id}/production`].status).toBe(200);
         expect(answers[`POST /admin/lab-jobs/${id}/actions`].status).toBe(200);
+        expect(answers[`POST /admin/lab-jobs/${id}/reprint`]).toMatchObject({ status: 200, data: { queued: true } });
         // The job itself is there, and the packet names it by the job.
         expect(answers["GET /admin/lab-queue"].data.jobs.map((j: { id: string }) => j.id)).toEqual(
           expect.arrayContaining([id, failed.id]),
@@ -264,6 +267,7 @@ medusaIntegrationTestRunner({
           },
         });
         const id = made.id as string;
+        await printCard(lms, id);
         let step = 0;
         for (const [action, detail] of [
           ["PRINTED", undefined],
@@ -346,6 +350,7 @@ medusaIntegrationTestRunner({
           },
         });
         const id = made.id as string;
+        await printCard(lms, id);
         let step = 0;
         for (const [action, detail] of [
           ["PRINTED", undefined],

@@ -4,6 +4,7 @@ import { ProductionError, type ProductionAction } from "../production";
 import type { BuildPacketResult, LabJobPacket } from "../types";
 import {
   migrationNames,
+  printCard,
   resetDatabase,
   runMigrations,
   sql,
@@ -69,6 +70,7 @@ export function productionSuite(service: LmsModuleService): void {
         `select stage_version from lab_job where id = $1`,
         [jobId],
       );
+      if (action === "PRINTED") await printCard(jobId);
       return service.applyProductionAction({
         job_id: jobId,
         action,
@@ -92,6 +94,8 @@ export function productionSuite(service: LmsModuleService): void {
         await expect(service.listProductionEvents({})).resolves.toEqual([]);
         await expect(service.listLabUsages({})).resolves.toEqual([]);
         await expect(service.listLabCosts({})).resolves.toEqual([]);
+        await expect(service.listLabPrints({})).resolves.toEqual([]);
+        await expect(service.listLabPrintAgents({})).resolves.toEqual([]);
       });
 
       it("gives jobs that existed before production a starting stage and the event that explains it", async () => {
@@ -919,6 +923,7 @@ export function productionSuite(service: LmsModuleService): void {
 
       it("returns the first result when a key is repeated, and writes nothing more", async () => {
         const jobId = await readyJob();
+        await printCard(jobId);
         const input = {
           job_id: jobId,
           action: "PRINTED" as const,
@@ -987,6 +992,7 @@ export function productionSuite(service: LmsModuleService): void {
 
       it("records one event when the same press arrives twice at once", async () => {
         const jobId = await readyJob();
+        await printCard(jobId);
         const input = {
           job_id: jobId,
           action: "PRINTED" as const,

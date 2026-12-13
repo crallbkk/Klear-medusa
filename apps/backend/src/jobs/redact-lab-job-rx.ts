@@ -86,6 +86,31 @@ export default async function redactLabJobRxJob(
 ): Promise<void> {
   const lms = container.resolve(LMS_MODULE) as LmsModuleService;
 
+  // Card hashes of jobs already blanked, this pass's included at the end:
+  // catches up a pass that stopped midway.
+  await redactCardHashes(lms);
+  try {
+    await runPass(container, lms);
+  } finally {
+    await redactCardHashes(lms);
+  }
+}
+
+/** Overwrite the packet hash of every card of a blanked job (spec 4.4):
+ *  never fatal to the pass. */
+async function redactCardHashes(lms: LmsModuleService): Promise<void> {
+  try {
+    const n = await lms.redactPrintHashes();
+    if (n > 0) console.info(`[redact-lab-job-rx] card hashes blanked: ${n}`);
+  } catch (err) {
+    console.error(`[redact-lab-job-rx] card hashes not blanked: ${failureKind(err)}`);
+    captureException(reportableError(err, "redact-lab-job-rx card hashes"), {
+      tags: { job: "redact-lab-job-rx", reason: "card_hashes_failed" },
+    });
+  }
+}
+
+async function runPass(container: MedusaContainer, lms: LmsModuleService): Promise<void> {
   const candidates = await lms.listJobsHoldingRx();
   if (candidates.length === 0) return;
 

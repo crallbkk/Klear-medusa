@@ -8,6 +8,7 @@ import { GET as list } from "../route";
 import { GET as job } from "../[id]/route";
 import { POST as actions } from "../[id]/actions/route";
 import { POST as packet } from "../[id]/packet/route";
+import { POST as reprint } from "../[id]/reprint/route";
 import { POST as warrantyRemake } from "../[id]/warranty-remake/route";
 import { startWarrantyRemake } from "../../../../modules/lms/rebuild";
 import { ProductionError } from "../../../../modules/lms/production";
@@ -59,6 +60,12 @@ function withReadinessDefaults(lms: unknown): unknown {
   const l = lms as Record<string, unknown>;
   l.lensStockOfReadyJobs ??= jest.fn().mockResolvedValue(new Map());
   l.listLabJobs ??= jest.fn().mockResolvedValue([]);
+  // The card reads of the queue route (spec 3.3, 4.7): no cards.
+  l.cancelledJobsWithCardToShred ??= jest.fn().mockResolvedValue([]);
+  l.cardFlagsOf ??= jest.fn().mockResolvedValue(new Map());
+  l.printAgentLastPoll ??= jest.fn().mockResolvedValue(null);
+  l.hasPrintedCard ??= jest.fn().mockResolvedValue(true);
+  l.queueCard ??= jest.fn().mockResolvedValue("labprint_1");
   return l;
 }
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -107,6 +114,39 @@ describe("GET /admin/lab-queue", () => {
     expect(body.overdue).toBe(2);
     expect(body.overdue_after_hours).toEqual({ ...OVERDUE_AFTER_HOURS, ...OVERDUE_WAITING_HOURS });
     expect(body.truncated).toBe(false);
+  });
+
+  it("keeps a cancelled job listed for its card in Pull and shred when the card flags cannot be read", async () => {
+    jest.spyOn(console, "error").mockImplementation(() => {});
+    const lms = {
+      listQueue: jest.fn().mockResolvedValue([
+        { id: "gone", stage: "cancelled", status: "cancelled", on_hold: false, cut_question_pending: false, stage_since: new Date() },
+      ]),
+      cancelledJobsWithCardToShred: jest.fn().mockResolvedValue(["gone"]),
+      cardFlagsOf: jest.fn().mockRejectedValue(new Error("boom")),
+      printAgentLastPoll: jest.fn().mockResolvedValue(new Date()),
+    };
+    const res = makeRes();
+    await call(queue, makeReq(lms), res);
+    expect(res.json.mock.calls[0][0].jobs.map((j: { column: string }) => j.column)).toEqual(["pull_and_shred"]);
+    (console.error as jest.Mock).mockRestore();
+  });
+
+  it("still answers when the cancelled jobs' cards cannot be read, and says when the printer is offline", async () => {
+    jest.spyOn(console, "error").mockImplementation(() => {});
+    const lastPoll = new Date(Date.now() - 10 * 60_000);
+    const lms = {
+      listQueue: jest.fn().mockResolvedValue([]),
+      cancelledJobsWithCardToShred: jest.fn().mockRejectedValue(new Error("select sph_right")),
+      printAgentLastPoll: jest.fn().mockResolvedValue(lastPoll),
+    };
+    const res = makeRes();
+    await call(queue, makeReq(lms), res);
+    expect(res.status).not.toHaveBeenCalled();
+    expect(lms.listQueue).toHaveBeenCalledWith([]);
+    expect(res.json.mock.calls[0][0].printer).toEqual({ last_poll_at: lastPoll.toISOString(), offline: true });
+    expect(JSON.stringify((console.error as jest.Mock).mock.calls)).not.toMatch(/sph_right/);
+    (console.error as jest.Mock).mockRestore();
   });
 });
 
@@ -158,6 +198,8 @@ describe("GET /admin/lab-jobs/[id]/production", () => {
       rx_changed: false,
       warranty_remake: false,
       write_off: [],
+      reprint: false,
+      awaiting_card: false,
     });
 
     const working = makeRes();
@@ -270,6 +312,24 @@ describe("GET /admin/lab-jobs/[id]/production", () => {
     expect(held.json.mock.calls[0][0].actions.ops).toEqual(["RELEASE"]);
   });
 
+  it("holds back Mark printed, and says so, until a card has printed for the packet", async () => {
+    const at = async (printed: jest.Mock, job: object = {}) => {
+      const res = makeRes();
+      await call(production, makeReq({ ...lmsFor({ ...JOB, stage: "ready", ...job }), hasPrintedCard: printed }), res);
+      const { actions } = res.json.mock.calls[0][0];
+      return [actions.lab.includes("PRINTED"), actions.awaiting_card];
+    };
+    const no = jest.fn().mockResolvedValue(false);
+    expect(await at(no)).toEqual([false, true]);
+    expect(no).toHaveBeenCalledWith("labjob_1", JOB.packet_snapshot);
+    expect(await at(jest.fn().mockResolvedValue(true))).toEqual([true, false]);
+    // A failed read leaves the button; the writer decides.
+    expect(await at(jest.fn().mockRejectedValue(new Error("boom")))).toEqual([true, false]);
+    // Not asked where the step is not offered anyway.
+    expect(await at(no, { stage: "edged" })).toEqual([false, false]);
+    expect(await at(no, { status: "pending_rx" })).toEqual([false, false]);
+  });
+
   it("does not offer a step the writer would refuse for want of a packet", async () => {
     const res = makeRes();
     await call(production, makeReq(lmsFor({ ...JOB, stage: "ready", status: "pending_rx" })), res);
@@ -308,6 +368,8 @@ describe("GET /admin/lab-jobs/[id]/production", () => {
       rx_changed: false,
       warranty_remake: false,
       write_off: [],
+      reprint: false,
+      awaiting_card: false,
     });
   });
 });
@@ -488,6 +550,7 @@ describe("what a lab account is shown of a job", () => {
     ["actions", actions, { action: "NOTE", idempotency_key: "screen-key-0001", detail: { text: "t" } }],
     ["packet", packet, { idempotency_key: "screen-key-0002" }],
     ["reports", reports, {}],
+    ["reprint", reprint, { reason: "lost" }],
   ];
 
   it("never includes the order's id, on any route a lab account can call", async () => {
@@ -592,6 +655,8 @@ describe("what a lab account is shown of a job", () => {
 
   it("gives ops the order, as before", async () => {
     for (const [name, handler, body] of everyLabRoute) {
+      // Answers only whether a card was queued: no job at all.
+      if (name === "reprint") continue;
       const res = makeRes();
       await call(handler, asOps(body), res);
       expect([name, JSON.stringify(res.json.mock.calls)]).toEqual([

@@ -451,23 +451,41 @@ A browser cannot print without a person. So:
    would be voided before it ever printed. The hash changes only when the
    packet does, whichever path wrote it (the writer, a rebuild, the
    retention job's blanking), so no path needs to remember to void cards.
-5. **When a card is not sent.** At each `pending`, a waiting or fetched card
+5. **When a card is not sent.** At each `pending`, and every minute from
+   the readiness job (the agent does not poll while its printer is down), a
+   waiting, fetched or failed card, and a printed card of a job at `ready`,
    is checked against its job:
-   1. Packet hash differs, the packet route would refuse the packet, or the
-      job is cancelled: the card is **voided** and never sent again. (A
-      changed prescription then gets a replacement from `ensureCards`.)
-   2. Job on hold, or a cut question open: the card is **held back**, not
-      voided, and prints after release.
+   1. Packet hash differs, the prescription was blanked, or the job is
+      cancelled: the card is **voided** and never sent again. (A changed
+      prescription then gets a replacement from `ensureCards`.)
+   2. Job on hold, a cut question open, or a packet the route would refuse
+      only for now (hand-off failed, or `pending_rx` while a changed
+      prescription is rebuilt): the card is **held back**, not voided. It
+      prints once that clears; a Retry that stores the same packet keeps it.
+      (Changed in review: voiding here asked for a good card to be
+      replaced, and could leave a job with no card.)
+      **Except a changed prescription (Chris, 2026-12-12):** `RX_CHANGED`
+      itself voids every card of the job, so "Pull the old card" shows
+      while the packet is still being rebuilt, not only once it lands. A
+      new card prints afterwards even if the packet comes out the same.
    3. An `auto` or `replacement` card whose job has left `ready` (only
-      possible if someone moved it on with no card): voided.
-   Stage moves do not void `warranty_remake` or `reprint` cards.
+      possible if someone moved it on with no card): voided, or closed as
+      printed if it may already be in the tray.
+   Stage moves up to QC do not void `warranty_remake` or `reprint` cards;
+   once the job is packed one is voided and never printed (one whose
+   `done` lands after Pack is voided and flagged to shred). A claim checks
+   all of these again in the same statement, and sends one card of a job
+   at a time.
    4. **Order inside `pending`:** first void stale cards, then run
       `ensureCards`, then pick the cards to send. A new card is inserted with
       "on conflict do nothing", so a race or a leftover live card can never
       make the poll fail; a failing poll would stop every card in the lab.
    5. **A card reported `failed`** (`paper_out`, `offline`, `other`) is
       offered again on the next poll, after the agent says the printer is
-      ready, up to 5 times. After that it waits for a person: "Card not
+      ready. Failures with code `other` count toward 5 attempts; a printer
+      offline or out of paper does not use them up. No card is sent more
+      than 10 times in all (a printer that took it and timed out may have
+      printed it). After either limit it waits for a person: "Card not
       printed" on the board, with the failure code, and "Reprint card".
 6. **Recorded before the paper exists.** As today's "Print packet" records
    the print before the dialog opens, the print agent's print is recorded
@@ -537,6 +555,11 @@ label printer with crisp barcodes.
 | QC | `mounted`, and `qc_failed` | `QC_PASSED`, or `QC_FAILED` with a typed reason; at `qc_failed`, `REWORK` or `REMAKE_STARTED` | `qc_passed` / `qc_failed`; then `edged` (Mount) or `printed` (Pick) |
 | Pack | `qc_passed` | `PACKED` | `packed` |
 
+0. **No card, no start (Chris, 2026-12-12).** `PRINTED` is refused unless a
+   card has printed for the job's current packet (confirmed by the agent,
+   not voided, not shredded at Pack). A job no card prints for by itself
+   (released with its lens not stocked or frame not traced) needs "Reprint
+   card" first.
 1. **Pick starts production.** Done at Pick records `PRINTED` (card taken,
    production begins, the customer is told) and then `LENS_ISSUED`, each
    with its own key. If the second fails, the job is at `printed` and still
@@ -1326,8 +1349,9 @@ New:
    2. Two `pending` calls at once queue one card.
    3. The print is recorded once, at fetch, even when re-offered after a
       timeout; `done` twice changes nothing more.
-   4. A changed prescription, a cancel or a blanking voids the card; a hold
-      holds it back and it prints after release.
+   4. A changed packet, a cancel or a blanking voids the card; a hold, a
+      failed hand-off or a changed prescription still being rebuilt holds
+      it back, and it prints after release.
    5. The old packet can never be printed in the changed-prescription window
       (job at `ready`, status `pending_rx`), and a replacement card is
       queued once the new packet is stored.

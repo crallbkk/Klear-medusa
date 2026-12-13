@@ -26,7 +26,24 @@ export type LabJob = {
   updated_at?: string;
 };
 
-export type QueueJob = LabJob & { column: string; overdue: boolean };
+export type QueueJob = LabJob & {
+  column: string;
+  overdue: boolean;
+  card_shred?: boolean;
+  card_replace?: boolean;
+  card_not_printed?: boolean;
+};
+
+/** A card warning for a job the board keeps in its stage's column (a job
+ *  in production): the column itself says it at `ready`. */
+export function cardBadge(job: QueueJob): string | null {
+  if (job.column === "replace_card" || job.column === "pull_and_shred" || job.column === "card_not_printed") return null;
+  // No new card until the packet is rebuilt: the old one must go now.
+  if (job.card_replace) return job.status === "pending_rx" || job.status === "failed" ? "Pull the old card" : "Replace card";
+  if (job.card_shred) return "Shred card";
+  if (job.card_not_printed) return "Card not printed";
+  return null;
+}
 
 export type LabEvent = {
   id: string;
@@ -108,18 +125,36 @@ const STAGE_LABEL: Record<string, string> = {
   waiting_rx: "Waiting for prescription",
   lens_not_stocked: "Lens not stocked",
   frame_not_traced: "Frame not traced",
+  pull_and_shred: "Pull and shred card",
+  replace_card: "Replace card",
+  card_not_printed: "Card not printed",
   on_hold: "On hold",
   none: "Not in production",
 };
 
 /** The board's columns, in the order they are shown: what needs a person
  *  first, then the stages in the order a job passes through them. */
+/** "03:12", Bangkok time, as the lab reads a clock. */
+export const bangkokTime = (iso: string) =>
+  new Date(iso).toLocaleTimeString("en-GB", { timeZone: "Asia/Bangkok", hour: "2-digit", minute: "2-digit" });
+
+/** The printer-offline line every lab screen shows (spec 4.7.2), or null. */
+export const printerOfflineText = (printer: { last_poll_at: string | null; offline: boolean } | undefined): string | null =>
+  !printer?.offline
+    ? null
+    : printer.last_poll_at
+      ? `The card printer has been offline since ${bangkokTime(printer.last_poll_at)}. Cards wait until it is back.`
+      : "The card printer has not connected yet.";
+
 export const BOARD_COLUMNS = [
   "question",
   "packet_failed",
   "waiting_rx",
   "lens_not_stocked",
   "frame_not_traced",
+  "pull_and_shred",
+  "replace_card",
+  "card_not_printed",
   "on_hold",
   "ready",
   "printed",
@@ -170,6 +205,8 @@ export const ACTION_LABEL: Record<string, string> = {
   CANCELLED: "Cancelled",
   PACKET_VIEWED: "Packet viewed",
   PACKET_PRINTED: "Packet printed",
+  // A button only when the board says a card needs shredding (spec 3.3).
+  CARD_DESTROYED: "Card shredded",
 };
 
 export function actionLabel(action: string): string {

@@ -1,5 +1,6 @@
 import {
   OVERDUE_AFTER_HOURS,
+  NEEDS_OPS_COLUMNS,
   OVERDUE_WAITING_HOURS,
   alsoOffered,
   boardColumn,
@@ -107,7 +108,9 @@ describe("the buttons a job offers", () => {
         const person =
           !SYSTEM_ONLY_ACTIONS.has(action) &&
           action !== "PACKET_VIEWED" &&
-          action !== "PACKET_PRINTED";
+          action !== "PACKET_PRINTED" &&
+          // Offered only when the board flags a card (spec 3.3).
+          action !== "CARD_DESTROYED";
         expect([s, action, offered.has(action)]).toEqual([s, action, accepted && person]);
       }
     }
@@ -116,7 +119,7 @@ describe("the buttons a job offers", () => {
   it("offers every person's action in at least one state (no action is lost to a bad sample)", () => {
     const seen = new Set(everyState.flatMap((s) => offeredActions(s)));
     for (const action of ACTIONS) {
-      if (SYSTEM_ONLY_ACTIONS.has(action) || action.startsWith("PACKET_")) continue;
+      if (SYSTEM_ONLY_ACTIONS.has(action) || action.startsWith("PACKET_") || action === "CARD_DESTROYED") continue;
       expect([action, seen.has(action)]).toEqual([action, true]);
     }
   });
@@ -341,5 +344,43 @@ describe("readiness columns (spec 2.3.5.3, 2.5.4)", () => {
 
   it("judges the readiness check only at ready", () => {
     expect(boardColumn(ready({ stage: "printed", lens_not_stocked: true, frame_traced: false }))).toBe("printed");
+  });
+});
+
+describe("card columns (spec 3.3, 4.7)", () => {
+  const job = (over: Record<string, unknown> = {}) => ({
+    stage: "ready",
+    status: "queued",
+    on_hold: false,
+    cut_question_pending: false,
+    ...over,
+  });
+
+  it("at ready: replace, then shred, then not printed, then hold; after the readiness columns", () => {
+    expect(boardColumn(job({ card_replace: true, card_shred: true, card_not_printed: true, on_hold: true }))).toBe("replace_card");
+    expect(boardColumn(job({ card_shred: true, card_not_printed: true }))).toBe("pull_and_shred");
+    expect(boardColumn(job({ card_not_printed: true, on_hold: true }))).toBe("card_not_printed");
+    expect(boardColumn(job({ lens_not_stocked: true, card_not_printed: true }))).toBe("lens_not_stocked");
+    expect(boardColumn(job({ cut_question_pending: true, card_replace: true }))).toBe("question");
+  });
+
+  it("a cancelled job is shown only while its card must be shredded", () => {
+    expect(boardColumn(job({ stage: "cancelled", status: "cancelled", card_shred: true }))).toBe("pull_and_shred");
+    expect(boardColumn(job({ stage: "cancelled", status: "cancelled" }))).toBe("cancelled");
+    // A card printed after Pack whose job was then delivered.
+    expect(boardColumn(job({ stage: "delivered", card_shred: true }))).toBe("pull_and_shred");
+  });
+
+  it("a job in production stays in its stage's queue whatever its card flags say", () => {
+    for (const stage of ["printed", "edged", "qc_failed"]) {
+      expect(boardColumn(job({ stage, card_replace: true, card_shred: true, card_not_printed: true }))).toBe(stage);
+    }
+  });
+
+  it("every card column needs ops and has an overdue threshold", () => {
+    for (const c of ["pull_and_shred", "replace_card", "card_not_printed"]) {
+      expect(NEEDS_OPS_COLUMNS.has(c)).toBe(true);
+      expect(OVERDUE_WAITING_HOURS[c]).toBeGreaterThan(0);
+    }
   });
 });

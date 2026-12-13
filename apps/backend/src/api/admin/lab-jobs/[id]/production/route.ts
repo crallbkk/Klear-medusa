@@ -9,7 +9,10 @@ import {
   type PacketState,
   type QuoteState,
 } from "../../../../../modules/lms/production";
-import { alsoOffered } from "../../../../../modules/lms/board";
+import { alsoOffered, packetProblem } from "../../../../../modules/lms/board";
+import { REPRINT_STAGES } from "../../../../../modules/lms/card";
+import { printerState } from "../../../../../modules/lms/print-queue";
+import type { CardFlags } from "../../../../../modules/lms/service";
 import { isLabAccount } from "../../../lab-gate";
 import {
   LAB_ACTIONS,
@@ -56,7 +59,29 @@ export async function GET(req: MedusaRequest, res: MedusaResponse): Promise<void
     const offered = offeredActions(state).filter(
       (a) => (a !== "LAB_INVOICED" || quoteOpen) && a !== "LAB_QUOTE_WRITTEN_OFF",
     );
+    // "Mark printed" needs a printed card for the packet as it is now; the
+    // screen says why the button is missing. A failed read leaves the
+    // button, and the writer decides.
+    let awaitingCard = false;
+    if (offered.includes("PRINTED")) {
+      const { packet_snapshot } = job as unknown as { packet_snapshot: Record<string, unknown> | null };
+      awaitingCard = !(await lms.hasPrintedCard(id, packet_snapshot).catch(() => true));
+      if (awaitingCard) offered.splice(offered.indexOf("PRINTED"), 1);
+    }
     const also = alsoOffered(job as unknown as Parameters<typeof alsoOffered>[0]);
+    // The card (spec 3.3, 4.8): "Card shredded" is offered only while the
+    // board says a card must be shredded or replaced, and "Reprint card"
+    // from ready to QC with a packet to print from. A failed read offers
+    // neither and leaves the screen up.
+    let flags: CardFlags | undefined;
+    try {
+      flags = (await lms.cardFlagsOf([id], new Date())).get(id);
+    } catch {
+      flags = undefined;
+    }
+    if (flags && (flags.card_shred || flags.card_replace)) offered.push("CARD_DESTROYED");
+    const jobRow = job as unknown as { stage: string | null; status: string; rx_redacted_at?: Date | null };
+    const reprint = !!jobRow.stage && REPRINT_STAGES.has(jobRow.stage) && packetProblem(jobRow) === null;
     const lab = isLabAccount(req);
     // The same two checks the writer makes: the rules for the job, and the
     // quote's own state.
@@ -67,7 +92,7 @@ export async function GET(req: MedusaRequest, res: MedusaResponse): Promise<void
             .map((c) => c.id)
         : [];
     res.json({
-      job: jobFor(req, job as unknown as Record<string, unknown>),
+      job: jobFor(req, { ...(job as unknown as Record<string, unknown>), ...(flags ?? {}) }),
       events: events.map((e) => publicEvent(e as unknown as Record<string, unknown>)),
       // A write-off's reason is free text that may name a customer; it is
       // for ops. A lab account sees that a quote was written off, and when.
@@ -84,8 +109,12 @@ export async function GET(req: MedusaRequest, res: MedusaResponse): Promise<void
           ? { ops: [], packet: also.packet, retry: false, rx_changed: false, warranty_remake: false }
           : { ops: offered.filter((a) => OPS_ACTIONS.has(a)), ...also }),
         write_off: writeOff,
+        reprint,
+        awaiting_card: awaitingCard,
       },
       vendors,
+      // Every lab screen says when the card printer is offline (spec 4.7.2).
+      printer: await printerState(lms, new Date()),
     });
   } catch (err) {
     sendProductionError(res, err, "admin/lab-jobs/production", id);

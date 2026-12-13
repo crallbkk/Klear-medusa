@@ -49,6 +49,8 @@ export const LAB_ACTIONS: ReadonlySet<ProductionAction> = new Set<ProductionActi
   "LENS_RETURNED_UNUSED",
   "LENS_CUT_CONFIRMED",
   "NOTE",
+  // The lab shreds the cards (spec 3.3).
+  "CARD_DESTROYED",
 ]);
 
 /** What needs the ops permission, through `/ops-actions`. A lab account
@@ -251,6 +253,12 @@ const LAB_SEES = [
   // Set by the queue route.
   "column",
   "overdue",
+  // Card flags, set by the queue route (spec 8.5): yes or no, and a fixed
+  // failure code.
+  "card_shred",
+  "card_replace",
+  "card_not_printed",
+  "card_failure_code",
 ] as const;
 
 /** A job for whoever is asking: as it is for ops, cut down for a lab

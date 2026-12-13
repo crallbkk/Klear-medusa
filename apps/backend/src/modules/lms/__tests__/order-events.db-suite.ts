@@ -6,7 +6,7 @@ import { applyChangedPrescription } from "../rebuild";
 import { buildLabJobPacket } from "../build-packet";
 import labJobOrderEventsHandler from "../../../subscribers/lab-job-order-events";
 import type { BuildPacketResult, LabJobPacket } from "../types";
-import { sql } from "./db-harness";
+import { printCard, sql } from "./db-harness";
 
 jest.mock("../build-packet", () => ({ buildLabJobPacket: jest.fn() }));
 const mockBuild = buildLabJobPacket as jest.MockedFunction<typeof buildLabJobPacket>;
@@ -70,6 +70,7 @@ export function orderEventsSuite(service: LmsModuleService): void {
         `select stage_version from lab_job where id = $1`,
         [jobId],
       );
+      if (action === "PRINTED") await printCard(jobId);
       await service.applyProductionAction({
         job_id: jobId,
         // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -309,6 +310,7 @@ export function orderEventsSuite(service: LmsModuleService): void {
         `select stage_version from lab_job where id = $1`,
         [job!.id],
       );
+      await printCard(job!.id);
       await expect(
         service.applyProductionAction({
           job_id: job!.id,

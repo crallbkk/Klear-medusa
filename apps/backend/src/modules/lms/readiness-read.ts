@@ -18,19 +18,29 @@ export async function traceSlotsOf(
   container: MedusaContainer,
   productIds: string[],
 ): Promise<Map<string, number | null>> {
+  const frames = await framesOf(container, productIds);
+  return new Map([...frames].map(([id, f]) => [id, f.slot]));
+}
+
+/** Each frame product's trace slot and its title (the frame's name on the
+ *  job card, spec 3.2.4). Unknown products get no slot and no name. */
+export async function framesOf(
+  container: MedusaContainer,
+  productIds: string[],
+): Promise<Map<string, { slot: number | null; name: string | null }>> {
   const ids = [...new Set(productIds.filter((p) => typeof p === "string" && p !== ""))];
-  const out = new Map<string, number | null>(ids.map((id) => [id, null]));
+  const out = new Map<string, { slot: number | null; name: string | null }>(ids.map((id) => [id, { slot: null, name: null }]));
   if (ids.length === 0) return out;
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const query: any = container.resolve(ContainerRegistrationKeys.QUERY);
   const { data } = await query.graph({
     entity: "product",
-    fields: ["id", "metadata"],
+    fields: ["id", "title", "metadata"],
     filters: { id: ids },
   });
   const slots = edgerSlotCount();
-  for (const p of (data ?? []) as Array<{ id: string; metadata?: unknown }>) {
-    out.set(p.id, traceSlotOf(p.metadata, slots));
+  for (const p of (data ?? []) as Array<{ id: string; title?: unknown; metadata?: unknown }>) {
+    out.set(p.id, { slot: traceSlotOf(p.metadata, slots), name: typeof p.title === "string" ? p.title : null });
   }
   return out;
 }

@@ -65,6 +65,9 @@ export async function POST(req: MedusaRequest, res: MedusaResponse): Promise<voi
       });
       return;
     }
+    // The first card was shredded at Pack: the print agent's next poll
+    // queues the remake's card (spec 3.1.6.2, `ensureCards`), as for a
+    // remake started on the job screen.
     res.json(resultFor(req, done.result));
   } catch (err) {
     sendProductionError(res, err, "admin/lab-jobs/warranty-remake", id);

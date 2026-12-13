@@ -91,7 +91,7 @@ describe("production rules: the transition table", () => {
 
   it("covers every action the module declares", () => {
     expect(Object.keys(TABLE).sort()).toEqual([...STAGE_ACTIONS].sort());
-    expect(ACTIONS.length).toBe(STAGE_ACTIONS.length + 10);
+    expect(ACTIONS.length).toBe(STAGE_ACTIONS.length + 11);
   });
 });
 
