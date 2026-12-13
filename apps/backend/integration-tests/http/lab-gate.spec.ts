@@ -206,6 +206,7 @@ medusaIntegrationTestRunner({
             detail: { text: "seen" },
           },
           "/admin/lab-jobs/:id/packet": { idempotency_key: "http-test-key-0002" },
+          "/admin/lab-jobs/:id/reprint": { reason: "lost" },
         };
         // Every route on the lab's list, walked from the list itself.
         const answers: Record<string, { status: number; data: any }> = {};
@@ -234,6 +235,7 @@ medusaIntegrationTestRunner({
         expect(answers["GET /admin/lab-queue"].status).toBe(200);
         expect(answers[`GET /admin/lab-jobs/${id}/production`].status).toBe(200);
         expect(answers[`POST /admin/lab-jobs/${id}/actions`].status).toBe(200);
+        expect(answers[`POST /admin/lab-jobs/${id}/reprint`]).toMatchObject({ status: 200, data: { queued: true } });
         // The job itself is there, and the packet names it by the job.
         expect(answers["GET /admin/lab-queue"].data.jobs.map((j: { id: string }) => j.id)).toEqual(
           expect.arrayContaining([id, failed.id]),
