@@ -2,7 +2,10 @@ import {
   READERS_NEAR_PD_OFFSET_MM,
   axisDifference,
   axisTolerance,
+  isPlanoLensSku,
+  oneEyeRefusal,
   lensFieldsOf,
+  lensPiecesRefusal,
   lensPowerForEye,
   lensSkuForEye,
   pdForEye,
@@ -248,5 +251,64 @@ describe("lensmeter tolerances (spec 6.3.6.4)", () => {
     expect(axisDifference(178, 3)).toBe(5);
     expect(axisDifference(90, 95)).toBe(5);
     expect(axisDifference(10, 100)).toBe(90);
+  });
+});
+
+describe("lensPiecesRefusal: the lenses scanned are this job's (spec 6.5.4)", () => {
+  const packet = {
+    lens_type: "single_vision",
+    lens_index: 1.56,
+    prescription: {
+      sph_right: -2, cyl_right: -0.5, axis_right: 90, add_right: null, pd_right: 31,
+      sph_left: -2.25, cyl_left: 0, axis_left: null, add_left: null, pd_left: 31,
+    },
+  };
+  const R = { eye: "R" as const, sku: "LENS-SV-156-M200-M050" };
+  const L = { eye: "L" as const, sku: "LENS-SV-156-M225-M000" };
+  const both = ["R", "L"] as const;
+
+  it("takes exactly the eyes to issue, each with its own lens", () => {
+    expect(lensPiecesRefusal(packet, both, [R, L])).toBeNull();
+    expect(lensPiecesRefusal(packet, ["L"], [L])).toBeNull();
+    expect(lensPiecesRefusal(packet, both, [R])).toMatch(/each eye/);
+    expect(lensPiecesRefusal(packet, ["L"], [R, L])).toMatch(/each eye/);
+    expect(lensPiecesRefusal(packet, ["L"], [R])).toMatch(/each eye/);
+  });
+
+  it("refuses a wrong lens or a swapped pair without naming the right one", () => {
+    const swapped = [{ eye: "R" as const, sku: L.sku }, { eye: "L" as const, sku: R.sku }];
+    for (const wrong of [swapped, [R, { eye: "L" as const, sku: "LENS-SV-156-M250-M000" }]]) {
+      const said = lensPiecesRefusal(packet, both, wrong)!;
+      expect(said).toMatch(/not this job's lens/);
+      expect(said).not.toMatch(/LENS-|M2/);
+    }
+  });
+
+  it("refuses every lens for an eye with no stock SKU, and a packet that says nothing", () => {
+    const off = { ...packet, prescription: { ...packet.prescription, sph_left: -2.1 } };
+    expect(lensPiecesRefusal(off, both, [R, L])).toMatch(/no stock lens/);
+    expect(lensPiecesRefusal(null, both, [R, L])).toMatch(/does not say/);
+  });
+
+  it("takes any lens without a power for a plano job, and none with one", () => {
+    const plano = { lens_type: "non_prescription", lens_index: 1.56, prescription: null };
+    const pair = (sku: string) => [{ eye: "R" as const, sku }, { eye: "L" as const, sku }];
+    expect(lensPiecesRefusal(plano, both, pair("LENS-SV-156-P000-M000"))).toBeNull();
+    expect(lensPiecesRefusal(plano, both, pair("LENS-PLANO-CLEAR"))).toBeNull();
+    expect(lensPiecesRefusal(plano, both, pair(R.sku))).toBe("not this job's lens");
+    for (const sku of ["LENS-SV-156-P000-M000", "LENS-SV-156-P000", "LENS-PL-150"]) expect([sku, isPlanoLensSku(sku)]).toEqual([sku, true]);
+    // A power in any position, a frame, and nothing at all.
+    for (const sku of ["LENS-SV-156-P000-M025", "LENS-SV-150-M200", "LENS-SV-167-M0100", "LENS-SV-156-P025-M000", "KLR-1", "PLANO", "LENS-"]) {
+      expect([sku, isPlanoLensSku(sku)]).toEqual([sku, false]);
+    }
+  });
+
+  it("replaces one eye alone only where that lens is kept in stock", () => {
+    const rx = { sph_right: -2, cyl_right: 0, axis_right: null, add_right: 2, pd_right: 31, sph_left: -2, cyl_left: 0, axis_left: null, add_left: 2, pd_left: 31 };
+    const packet = (lens_type: string) => ({ lens_type, lens_index: 1.56, prescription: rx });
+    expect(oneEyeRefusal(packet("progressive_standard"), ["R"])).toMatch(/both/);
+    expect(oneEyeRefusal(packet("progressive_standard"), ["R", "L"])).toBeNull();
+    expect(oneEyeRefusal({ ...packet("single_vision"), prescription: { ...rx, add_right: null, add_left: null } }, ["L"])).toBeNull();
+    expect(oneEyeRefusal({ lens_type: "non_prescription", lens_index: null, prescription: null }, ["R"])).toBeNull();
   });
 });

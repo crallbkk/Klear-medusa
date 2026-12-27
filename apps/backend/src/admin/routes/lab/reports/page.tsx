@@ -3,6 +3,7 @@ import { useQuery } from "@tanstack/react-query";
 import { useState } from "react";
 import { Link } from "react-router-dom";
 import { sdk } from "../../../lib/client";
+import { useOpenJobByScan } from "../../../lib/use-scanner";
 import { failureMessage, formatBaht, jobTitle, percent, stageLabel } from "../../../lib/lab";
 
 type Report = {
@@ -42,6 +43,7 @@ const PERIODS = ["4", "12", "26", "52"];
 
 const LabReportsPage = () => {
   const [weeks, setWeeks] = useState("12");
+  useOpenJobByScan();
   const { data, isLoading, isError, error } = useQuery({
     queryKey: ["lab-reports", weeks],
     queryFn: () => sdk.client.fetch<Report>("/admin/lab-reports", { query: { weeks } }),

@@ -225,6 +225,65 @@ export function lensFieldsOf(packet: PacketLike): LensFields | null {
   return out;
 }
 
+const LETTER_EYE = { R: "right", L: "left" } as const;
+
+/**
+ * Spec 6.5.4.2: why these lenses cannot be issued for this packet, or null
+ * when they can: exactly one for each eye to issue, each with that eye's
+ * own SKU. The answer never names the expected SKU (it is the power).
+ *
+ * Plano lenses have no expected SKU (`lensFieldsOf` is null for them), so
+ * any lens is taken except one whose SKU says it has a power.
+ */
+export function lensPiecesRefusal(
+  packet: Record<string, unknown> | null | undefined,
+  toIssue: readonly ("R" | "L")[],
+  pieces: ReadonlyArray<{ eye: "R" | "L"; sku: string }>,
+): string | null {
+  if (pieces.length !== toIssue.length || !toIssue.every((e) => pieces.some((p) => p.eye === e))) {
+    return `scan one lens for each eye to issue (${toIssue.join(" and ")})`;
+  }
+  const lens = packet ? lensFieldsOf(packet) : null;
+  if (lens === null) {
+    if (packet?.lens_type !== "non_prescription") return "this job's packet does not say which lenses it needs";
+    return pieces.some((p) => !isPlanoLensSku(p.sku)) ? "not this job's lens" : null;
+  }
+  for (const p of pieces) {
+    const expected = lens[LETTER_EYE[p.eye]].sku;
+    if (expected === null) return `no stock lens can be issued for the ${p.eye} eye of this job`;
+    if (expected !== p.sku) return `not this job's lens (${p.eye})`;
+  }
+  return null;
+}
+
+/** A lens SKU that names no power, or only zero powers: what a plano job
+ *  takes. Anything that is not a lens, or names a power in any position
+ *  (`-M200`, `-M200-M050`), is not. */
+export function isPlanoLensSku(sku: string): boolean {
+  return /^LENS-[A-Z0-9]/.test(sku) && !/-[PM]\d*[1-9]\d*(?=-|$)/.test(sku);
+}
+
+/**
+ * Why one eye cannot be replaced alone on this job, or null (spec 6.8.11).
+ * A lens type with no stock SKU is made as a pair by the outside lab: one
+ * eye alone could be neither issued here nor sent out.
+ */
+export function oneEyeRefusal(
+  packet: Record<string, unknown> | null | undefined,
+  eyes: ReadonlyArray<"R" | "L">,
+): string | null {
+  if (eyes.length !== 1 || !packet || packet.lens_type === "non_prescription") return null;
+  const lens = lensFieldsOf(packet);
+  return lens !== null && lens[LETTER_EYE[eyes[0]]].sku === null
+    ? "this lens is not kept in stock and is made as a pair: choose both lenses"
+    : null;
+}
+
+/** A remake whose prescription is fetched back needs both lenses: it may
+ *  not be the one the lens in the glasses was made from (spec 6.8.12). */
+export const RESTORED_NEEDS_BOTH =
+  "the prescription is fetched again for this remake and may have changed since: choose both lenses";
+
 // ─── Lensmeter tolerances (spec 6.3.6.4) ────────────────────────────────
 //
 // ISO 8980-1 (uncut lenses, Pick) back-vertex power tolerances, as tabled in

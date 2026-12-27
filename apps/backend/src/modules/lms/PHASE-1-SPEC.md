@@ -1,6 +1,6 @@
 # LMS phase 1 — job card, scan, station queues, 24-hour clock
 
-Status: **approved for build** (Chris, 2026-12-08). Built in four PRs: PR 1 the lens SKU, power, PD and tolerances (2.1, 2.2, 6.3.1.1 without the trace slot, 6.3.1.2, 6.3.6.4); PR 2 the readiness holds, the card and printing; PR 3 the stations and scanning; PR 4 the clock and the board. Lens lots (6.7) wait for Operations PR A.
+Status: **approved for build** (Chris, 2026-12-08). Built in four PRs: PR 1 the lens SKU, power, PD and tolerances (2.1, 2.2, 6.3.1.1 without the trace slot, 6.3.1.2, 6.3.6.4); PR 2 the readiness holds, the card and printing; PR 3 the stations and scanning (5, 6.1 to 6.5; what was settled while building is in 6.8); PR 4 the clock and the board. Lens lots (6.7) wait for Operations PR A.
 Revision 8 (2026-12-07): the lens scan at Pick moves into phase 1 (6.5); the frame's edger trace slot (2.5); "Shipped today" on the board (6.6); lens lots, from the Operations handoff (6.7); a failed QC job is decided at QC, and lens spoiled is not offered there (6.1); the writer refuses the forward steps (including `SENT_TO_LAB`) for a lens from a held lot, which is pulled by its own step, `LOT_PULLED` (6.7.5.2); system holds swap kind in one write, key on the job's event count and check it under the lock (2.5.5). Revision 7 had six independent review rounds against the code; revision 8 had ten more. The lot push contract (6.7.2) is a draft to settle with Operations PR A. Added 2026-12-08: the lensmeter panel at Pick, Edge and QC (6.3.6), and Chris's answers of that day (section 11, items 12 to 19).
 
 Decisions this rests on are in the storefront repo's `DECISIONS.md`,
@@ -1212,6 +1212,41 @@ section 4 is this part. Lenses only; frames are not a medical device here.
    PR A).
 8. **Who may hold and release a lot: Chris only** (2026-12-08), in
    Operations. The retention period: the default above (6.7.6.3).
+
+### 6.8 Settled while building the stations (PR 3, 2026-12-26)
+
+1. **Order of a station's list:** the oldest order first, until PR 4 gives
+   each job its due time.
+2. **No shelf position at Pick** (6.3.2.1, 6.5.3): nothing records where a
+   lens is kept. Pick shows the SKU, which is what the shelf label says.
+3. **No lot** (`lot_id`, lot list) anywhere yet: it comes with 6.7.
+4. **Plano jobs** have no SKU to compare a scan with. Pick and the writer
+   take any lens SKU without a power, and refuse one with a power.
+5. **What a scan is** (5.3): keys at most 100 ms apart, each from the last,
+   ended by Enter. The physical key is read, so Thai input and Caps Lock do
+   not matter.
+6. **The job is opened through `GET /admin/lab-jobs/:id/production`**, not
+   `GET /admin/lab-jobs/:id` (5.4): it says which steps the job offers.
+7. **Pack makes no packet view.** It shows nothing of the packet.
+8. **The same label read twice** says "ALREADY SCANNED", not "WRONG LENS":
+   the lens in hand is the right one.
+9. **A bad or blanked packet** (6.5.4.3) is refused by `packetForbids`, so
+   the job page and the stations never offer the issue either.
+10. **At Edge after a one-eye remake**, the screen says which lens was
+   issued this time; the other is edged only if it has not been cut. The LMS
+   does not record which lens has been cut.
+11. **One lens alone is refused for a type with no stock SKU**
+    (progressives): it could be neither issued here nor sent out while the
+    other is in the tray. Both are replaced.
+12. **A warranty remake that fetches the prescription again** (blanked 60
+    days after delivery) replaces both lenses: the customer's prescription
+    may have changed since the first pair, and nothing is left to compare
+    the kept lens with. Within the 60 days one lens can be replaced.
+13. **Plano at the edger:** the order has no PD, and a lens without a power
+    needs none. The screen says to leave the PD the edger shows.
+14. **Jobs in production before this is deployed:** a job already back at
+    Pick for one lens has no eye recorded, so it asks for both. Lenses
+    issued before this have no eye; a return of both leaves it empty.
 
 ---
 

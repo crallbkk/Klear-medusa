@@ -20,6 +20,7 @@ import { lensStockSuite } from "./lens-stock.db-suite";
 import { writeOffSuite } from "./write-off.db-suite";
 import { projectionSuite } from "./projection.db-suite";
 import { printSuite } from "./print.db-suite";
+import { stationsSuite } from "./stations.db-suite";
 
 jest.setTimeout(120_000);
 
@@ -45,5 +46,6 @@ moduleIntegrationTestRunner<LmsModuleService>({
     writeOffSuite(service);
     projectionSuite(service);
     printSuite(service);
+    stationsSuite(service);
   },
 });

@@ -4,6 +4,7 @@
 import { GET as production } from "../[id]/production/route";
 import { GET as queue } from "../../lab-queue/route";
 import { GET as reports } from "../../lab-reports/route";
+import { GET as station } from "../../lab-stations/[station]/route";
 import { GET as list } from "../route";
 import { GET as job } from "../[id]/route";
 import { POST as actions } from "../[id]/actions/route";
@@ -64,6 +65,7 @@ function withReadinessDefaults(lms: unknown): unknown {
   l.cancelledJobsWithCardToShred ??= jest.fn().mockResolvedValue([]);
   l.cardFlagsOf ??= jest.fn().mockResolvedValue(new Map());
   l.printAgentLastPoll ??= jest.fn().mockResolvedValue(null);
+  l.jobsWithPrintedCard ??= jest.fn().mockResolvedValue(new Set());
   l.hasPrintedCard ??= jest.fn().mockResolvedValue(true);
   l.queueCard ??= jest.fn().mockResolvedValue("labprint_1");
   return l;
@@ -379,7 +381,7 @@ describe("POST /admin/lab-jobs/[id]/warranty-remake", () => {
     action: "REMAKE_STARTED",
     idempotency_key: "screen-key-0001",
     expected_version: 9,
-    detail: { cause: "scratched" },
+    detail: { cause: "scratched", eyes: ["L"] },
   };
   const post = (b: object, auth: object | null = { actor_id: "user_ops", actor_type: "user" }) => ({
     ...makeReq({}),
@@ -402,6 +404,7 @@ describe("POST /admin/lab-jobs/[id]/warranty-remake", () => {
       idempotency_key: "screen-key-0001",
       expected_version: 9,
       cause: "scratched",
+      eyes: ["L"],
       actor_id: "user_ops",
     });
     expect(res.json.mock.calls[0][0].job.stage).toBe("printed");
@@ -437,9 +440,12 @@ describe("POST /admin/lab-jobs/[id]/warranty-remake", () => {
       { ...body, idempotency_key: "k".repeat(201) },
       { ...body, expected_version: undefined },
       { ...body, detail: {} },
-      { ...body, detail: { cause: "   " } },
-      { ...body, detail: { cause: 5 } },
-      { ...body, detail: { cause: "c".repeat(501) } },
+      { ...body, detail: { cause: "   ", eyes: ["R"] } },
+      { ...body, detail: { cause: 5, eyes: ["R"] } },
+      { ...body, detail: { cause: "c".repeat(501), eyes: ["R"] } },
+      { ...body, detail: { cause: "scratched" } },
+      { ...body, detail: { cause: "scratched", eyes: [] } },
+      { ...body, detail: { cause: "scratched", eyes: ["right"] } },
       { ...body, detail: undefined },
     ]) {
       const res = makeRes();
@@ -536,12 +542,12 @@ describe("what a lab account is shown of a job", () => {
   };
   const asLab = (body: object = {}) => ({
     ...makeReq(lms),
-    params: { id: ROW.id },
+    params: { id: ROW.id, station: "pick" },
     body,
     auth_context: { actor_id: "user_lab", actor_type: "user" },
     klear_lab_account: true,
   });
-  const asOps = (body: object = {}) => ({ ...makeReq(lms), params: { id: ROW.id }, body });
+  const asOps = (body: object = {}) => ({ ...makeReq(lms), params: { id: ROW.id, station: "pick" }, body });
   const everyLabRoute: Array<[string, unknown, object]> = [
     ["queue", queue, {}],
     ["list", list, {}],
@@ -551,6 +557,7 @@ describe("what a lab account is shown of a job", () => {
     ["packet", packet, { idempotency_key: "screen-key-0002" }],
     ["reports", reports, {}],
     ["reprint", reprint, { reason: "lost" }],
+    ["station", station, {}],
   ];
 
   it("never includes the order's id, on any route a lab account can call", async () => {
@@ -657,6 +664,8 @@ describe("what a lab account is shown of a job", () => {
     for (const [name, handler, body] of everyLabRoute) {
       // Answers only whether a card was queued: no job at all.
       if (name === "reprint") continue;
+      // A station's list names the job to everyone, never the order.
+      if (name === "station") continue;
       const res = makeRes();
       await call(handler, asOps(body), res);
       expect([name, JSON.stringify(res.json.mock.calls)]).toEqual([

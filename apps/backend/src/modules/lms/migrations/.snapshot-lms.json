@@ -637,6 +637,22 @@
           "enumItems": [],
           "mappedType": "text"
         },
+        "reissue_eyes": {
+          "name": "reissue_eyes",
+          "type": "text[]",
+          "unsigned": false,
+          "autoincrement": false,
+          "primary": false,
+          "nullable": true,
+          "unique": false,
+          "length": null,
+          "precision": null,
+          "scale": null,
+          "default": null,
+          "comment": null,
+          "enumItems": [],
+          "mappedType": "array"
+        },
         "warranty_remakes": {
           "name": "warranty_remakes",
           "type": "integer",
@@ -1297,6 +1313,22 @@
           "comment": null,
           "enumItems": [],
           "mappedType": "integer"
+        },
+        "eye": {
+          "name": "eye",
+          "type": "text",
+          "unsigned": false,
+          "autoincrement": false,
+          "primary": false,
+          "nullable": true,
+          "unique": false,
+          "length": null,
+          "precision": null,
+          "scale": null,
+          "default": null,
+          "comment": null,
+          "enumItems": [],
+          "mappedType": "text"
         },
         "entered_on": {
           "name": "entered_on",

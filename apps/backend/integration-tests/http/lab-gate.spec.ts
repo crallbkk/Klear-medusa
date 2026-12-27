@@ -212,7 +212,7 @@ medusaIntegrationTestRunner({
         const answers: Record<string, { status: number; data: any }> = {};
         for (const [method, route] of LAB_MAY_REACH) {
           for (const jobId of route.includes(":id") ? [id, failed.id as string] : [""]) {
-            const url = route.replace(":id", jobId);
+            const url = route.replace(":id", jobId).replace(":station", "pick");
             if (method === "POST") expect([route, route in BODIES]).toEqual([route, true]);
             const res =
               method === "POST"
@@ -236,6 +236,7 @@ medusaIntegrationTestRunner({
         expect(answers[`GET /admin/lab-jobs/${id}/production`].status).toBe(200);
         expect(answers[`POST /admin/lab-jobs/${id}/actions`].status).toBe(200);
         expect(answers[`POST /admin/lab-jobs/${id}/reprint`]).toMatchObject({ status: 200, data: { queued: true } });
+        expect(answers["GET /admin/lab-stations/pick"]).toMatchObject({ status: 200, data: { station: "pick" } });
         // The job itself is there, and the packet names it by the job.
         expect(answers["GET /admin/lab-queue"].data.jobs.map((j: { id: string }) => j.id)).toEqual(
           expect.arrayContaining([id, failed.id]),

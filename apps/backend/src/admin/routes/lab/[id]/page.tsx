@@ -4,13 +4,10 @@ import {
   Container,
   Drawer,
   Heading,
-  Hint,
-  Input,
   Label,
   Select,
   Table,
   Text,
-  Textarea,
   toast,
   usePrompt,
 } from "@medusajs/ui";
@@ -20,7 +17,6 @@ import { Link, useParams } from "react-router-dom";
 import { sdk } from "../../../lib/client";
 import {
   actionLabel,
-  bahtToSatang,
   buildDetail,
   eventSummary,
   failureMessage,
@@ -36,76 +32,12 @@ import {
   requestIdentity,
   stageLabel,
   waited,
-  type ActionField,
-  type LabCost,
-  type LabEvent,
-  type LabJob,
+  type JobResponse,
+  type Packet,
   printerOfflineText,
 } from "../../../lib/lab";
-
-type JobResponse = {
-  job: LabJob & {
-    rx_redacted_at?: string | null;
-    next_issue_reason?: string;
-    // The job card (spec 3.3, 4.7).
-    card_shred?: boolean;
-    card_replace?: boolean;
-    card_not_printed?: boolean;
-    card_failure_code?: string | null;
-  };
-  events: LabEvent[];
-  costs: LabCost[];
-  actions: {
-    lab: string[];
-    ops: string[];
-    packet: boolean;
-    retry: boolean;
-    rx_changed: boolean;
-    warranty_remake: boolean;
-    /** Quotes the writer would let this person write off. */
-    write_off: string[];
-    /** A lost or damaged card can be printed again (spec 4.8). */
-    reprint?: boolean;
-    /** "Mark printed" is held back: no card has printed for this packet. */
-    awaiting_card?: boolean;
-  };
-  vendors: string[];
-  printer?: { last_poll_at: string | null; offline: boolean };
-};
-
-type Eye = "right" | "left";
-type Packet = {
-  job_ref: string;
-  klear_order_id?: string;
-  frame_sku: string;
-  lens_type: string;
-  lens_index: number | null;
-  coating_addons: string[];
-  prescription: Record<string, number | null> | null;
-  // Worked out by the packet route (spec 6.3.1.1): the lens each eye needs.
-  lens?: Record<Eye, LensOfEye>;
-  // Ops accounts only: a lab account is not given the customer (spec 6.3.1.2).
-  customer?: {
-    name: string;
-    phone: string;
-    delivery_address: {
-      line1: string;
-      line2?: string;
-      city: string;
-      province: string;
-      postal_code: string;
-      country_code: string;
-    };
-  };
-};
-type LensOfEye = {
-  sku: string | null;
-  sku_problem: string | null;
-  as_cut: { sph: number; cyl: number; axis: number | null } | null;
-  power_problem: string | null;
-  pd_problem?: string | null;
-  edge_pd: number | null;
-};
+import { useOpenJobByScan } from "../../../lib/use-scanner";
+import { FieldInput } from "../../../components/field-input";
 
 // The browser's own print (Ctrl+P) leaves the packet out: paper must not
 // exist with only a "viewed" on record.
@@ -135,7 +67,7 @@ const PacketSheet = ({ packet }: { packet: Packet }) => {
   // fields, the prescription as written. With them but no as-cut power (a
   // fault), the power columns stay blank: the prescription as written is
   // not the lens to cut, and the caption says "as cut".
-  const row = (eye: Eye) => {
+  const row = (eye: "right" | "left") => {
     const l = packet.lens?.[eye];
     const p = l?.as_cut;
     if (l && !p) {
@@ -237,60 +169,6 @@ const PacketSheet = ({ packet }: { packet: Packet }) => {
   );
 };
 
-/** One field of a step's form. */
-const FieldInput = ({
-  field,
-  value,
-  onChange,
-  vendors,
-}: {
-  field: ActionField;
-  value: string;
-  onChange: (v: string) => void;
-  vendors: string[];
-}) => {
-  const id = `lab-field-${field.name}`;
-  return (
-    <div className="flex flex-col gap-2">
-      <Label htmlFor={id} size="small" weight="plus">
-        {field.label}
-        {field.required ? "" : " (optional)"}
-      </Label>
-      {field.kind === "text" ? (
-        <Textarea id={id} value={value} onChange={(e) => onChange(e.target.value)} rows={3} />
-      ) : (
-        <Input
-          id={id}
-          size="small"
-          type={field.kind === "date" ? "date" : "text"}
-          inputMode={field.kind === "baht" ? "decimal" : undefined}
-          autoComplete="off"
-          list={field.kind === "vendor" ? `${id}-known` : undefined}
-          value={value}
-          onChange={(e) => onChange(e.target.value)}
-        />
-      )}
-      {field.kind === "vendor" ? (
-        <datalist id={`${id}-known`}>
-          {vendors.map((v) => (
-            <option key={v} value={v} />
-          ))}
-        </datalist>
-      ) : null}
-      {field.kind === "baht" && value.trim() !== "" ? (
-        // What will be recorded, read back before it is: an amount cannot
-        // be corrected on these screens afterwards.
-        <Hint>
-          {bahtToSatang(value) === null
-            ? "Not an amount. Type it like 450 or 1,250.50."
-            : `Will be recorded as ${formatBaht(bahtToSatang(value))} baht.`}
-        </Hint>
-      ) : null}
-      {field.help ? <Hint>{field.help}</Hint> : null}
-    </div>
-  );
-};
-
 /** The route. The screen is remounted for another job, so nothing of one
  *  job (its packet above all) can be drawn under another. */
 const LabJobPage = () => {
@@ -337,6 +215,8 @@ const JobScreen = ({ id }: { id: string }) => {
 
   // The step whose form is open, with what has been typed.
   const [form, setForm] = useState<OpenForm | null>(null);
+  // A job card scanned here opens that job (spec 5.3).
+  useOpenJobByScan(form !== null);
 
   const record = useMutation({
     mutationFn: (step: Step) =>

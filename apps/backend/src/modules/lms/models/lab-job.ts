@@ -82,6 +82,9 @@ const LabJob = model.define("lab_job", {
   // The reason the next lens issue is booked under: order,
   // spoilage_replacement or remake.
   next_issue_reason: model.text().default("order"),
+  // The eyes ("R", "L") the next lens issue replaces, after a spoiled lens
+  // or a remake. Null: a first issue, both eyes (spec 6.5.2).
+  reissue_eyes: model.array().nullable(),
   // Warranty remakes started after the glasses were labelled or delivered.
   warranty_remakes: model.number().default(0),
 

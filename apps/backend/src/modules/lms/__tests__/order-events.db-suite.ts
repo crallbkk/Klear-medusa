@@ -6,7 +6,7 @@ import { applyChangedPrescription } from "../rebuild";
 import { buildLabJobPacket } from "../build-packet";
 import labJobOrderEventsHandler from "../../../subscribers/lab-job-order-events";
 import type { BuildPacketResult, LabJobPacket } from "../types";
-import { printCard, sql } from "./db-harness";
+import { printCard, sql, pieces } from "./db-harness";
 
 jest.mock("../build-packet", () => ({ buildLabJobPacket: jest.fn() }));
 const mockBuild = buildLabJobPacket as jest.MockedFunction<typeof buildLabJobPacket>;
@@ -15,7 +15,7 @@ const packet = (orderId: string, lensIndex = 1.67): LabJobPacket => ({
   job_ref: `klear-${orderId}`,
   klear_order_id: orderId,
   frame_sku: "KLR-1",
-  lens_type: "single_vision",
+  lens_type: "non_prescription",
   lens_index: lensIndex,
   coating_addons: [],
   prescription: null,
@@ -78,7 +78,7 @@ export function orderEventsSuite(service: LmsModuleService): void {
         idempotency_key: `walk-${++n}-${Date.now()}`,
         expected_version: row.stage_version,
         actor: { type: "user", id: "user_1" },
-        detail: action === "LENS_ISSUED" ? { lenses: ["LENS-A", "LENS-B"] } : undefined,
+        detail: action === "LENS_ISSUED" ? { lenses: pieces("LENS-A", "LENS-B") } : undefined,
       });
     }
   }

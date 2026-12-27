@@ -44,7 +44,7 @@ const state = (stage: Stage | null, over: Partial<JobState> = {}): JobState => (
 // allowed on.
 const TYPED: Record<string, { values: Record<string, string>; on: JobState }> = {
   PRINTED: { values: {}, on: state("ready") },
-  LENS_ISSUED: { values: { lens_1: " lens-sv-167-m0100 ", lens_2: "LENS-SV-167-M0125" }, on: state("printed") },
+  LENS_ISSUED: { values: { lens_R: " lens-sv-167-m0100 ", lens_L: "LENS-SV-167-M0125" }, on: state("printed") },
   SENT_TO_LAB: {
     values: { vendor: " Bangkok   Optics ", quoted: "1,250.5", expected_on: "2026-12-01" },
     on: state("printed"),
@@ -54,13 +54,13 @@ const TYPED: Record<string, { values: Record<string, string>; on: JobState }> = 
   MOUNTED: { values: {}, on: state("edged") },
   QC_PASSED: { values: {}, on: state("mounted") },
   QC_FAILED: { values: { reason: "axis off" }, on: state("mounted") },
-  REMAKE_STARTED: { values: { cause: "edging error" }, on: state("qc_failed") },
+  REMAKE_STARTED: { values: { cause: "edging error", eyes: "RL" }, on: state("qc_failed") },
   REWORK: { values: {}, on: state("qc_failed") },
-  LENS_SPOILED: { values: { reason: "chipped" }, on: state("edged") },
+  LENS_SPOILED: { values: { reason: "chipped", eyes: "L" }, on: state("edged") },
   PACKED: { values: {}, on: state("qc_passed") },
   FRAME_DAMAGED: { values: { sku: "klr-1", reason: "hinge" }, on: state("edged") },
   LENS_RETURNED_UNUSED: {
-    values: { lens_1: "LENS-SV-167-M0100", lens_2: "" },
+    values: { eyes: "R" },
     on: state("cancelled", { cut_question_pending: true }),
   },
   LENS_CUT_CONFIRMED: { values: {}, on: state("cancelled", { cut_question_pending: true }) },
@@ -101,12 +101,20 @@ describe("a step's form becomes a request the production rules accept", () => {
   it("sends exactly what was meant: capitals, one spelling of the lab, whole satang", () => {
     expect(buildDetail("LENS_ISSUED", TYPED.LENS_ISSUED.values)).toEqual({
       ok: true,
-      detail: { lenses: ["LENS-SV-167-M0100", "LENS-SV-167-M0125"] },
+      detail: { lenses: [{ eye: "R", sku: "LENS-SV-167-M0100" }, { eye: "L", sku: "LENS-SV-167-M0125" }] },
     });
-    expect(buildDetail("LENS_ISSUED", { lens_1: "LENS-A", lens_2: "  " })).toEqual({
+    expect(buildDetail("LENS_ISSUED", { lens_R: "  ", lens_L: "LENS-A" })).toEqual({
       ok: true,
-      detail: { lenses: ["LENS-A"] },
+      detail: { lenses: [{ eye: "L", sku: "LENS-A" }] },
     });
+    for (const [typed, eyes] of [["R", ["R"]], ["L", ["L"]], ["RL", ["R", "L"]]] as const) {
+      expect(buildDetail("LENS_SPOILED", { reason: "chipped", eyes: typed })).toEqual({
+        ok: true,
+        detail: { reason: "chipped", eyes },
+      });
+      expect(buildDetail("LENS_RETURNED_UNUSED", { eyes: typed })).toEqual({ ok: true, detail: { eyes } });
+      expect(buildDetail("REMAKE_STARTED", { cause: "c", eyes: typed })).toEqual({ ok: true, detail: { cause: "c", eyes } });
+    }
     expect(buildDetail("SENT_TO_LAB", TYPED.SENT_TO_LAB.values)).toEqual({
       ok: true,
       detail: { vendor: "Bangkok Optics", quoted_satang: 125050, expected_on: "2026-12-01" },
@@ -144,9 +152,12 @@ describe("a step's form becomes a request the production rules accept", () => {
       const built = buildDetail(action, values);
       return built.ok ? "sent" : built.field;
     };
-    expect(wrong("LENS_ISSUED", {})).toBe("lens_1");
-    expect(wrong("LENS_ISSUED", { lens_1: "two words" })).toBe("lens_1");
-    expect(wrong("LENS_ISSUED", { lens_1: "LENS-A", lens_2: "-1.25" })).toBe("lens_2");
+    expect(wrong("LENS_ISSUED", {})).toBe("lens_R");
+    expect(wrong("LENS_ISSUED", { lens_R: "two words" })).toBe("lens_R");
+    expect(wrong("LENS_ISSUED", { lens_R: "LENS-A", lens_L: "-1.25" })).toBe("lens_L");
+    expect(wrong("LENS_SPOILED", { reason: "x" })).toBe("eyes");
+    expect(wrong("LENS_SPOILED", { reason: "x", eyes: "RR" })).toBe("eyes");
+    expect(wrong("REMAKE_STARTED", { eyes: "R" })).toBe("cause");
     expect(wrong("SENT_TO_LAB", { quoted: "100" })).toBe("vendor");
     expect(wrong("SENT_TO_LAB", { vendor: "Lab" })).toBe("quoted");
     expect(wrong("SENT_TO_LAB", { vendor: "Lab", quoted: "12.345" })).toBe("quoted");
@@ -321,6 +332,14 @@ describe("small things the screens show", () => {
     expect(eventSummary({ action: "LENS_ISSUED", detail: { lenses: ["A-1", "B-2"], reason: "spoilage_replacement" } })).toBe(
       "A-1, B-2 · spoilage replacement",
     );
+    expect(
+      eventSummary({
+        action: "LENS_ISSUED",
+        detail: { lenses: [{ eye: "R", sku: "A-1" }, { eye: "L", sku: "B-2" }], reason: "order" },
+      }),
+    ).toBe("R: A-1, L: B-2 · order");
+    expect(eventSummary({ action: "LENS_SPOILED", detail: { reason: "chipped", eyes: ["L"] } })).toBe("L · chipped");
+    expect(eventSummary({ action: "LENS_RETURNED_UNUSED", detail: { eyes: ["R", "L"] } })).toBe("R and L");
     expect(eventSummary({ action: "PACKED", detail: null })).toBe("");
     // What a person typed is shown as typed.
     expect(eventSummary({ action: "NOTE", detail: { text: "frame KLR_1 swapped" } })).toBe(

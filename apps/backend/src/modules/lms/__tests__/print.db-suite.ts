@@ -279,7 +279,7 @@ export function printSuite(service: LmsModuleService): void {
       const [first] = mine(await poll(), jobId);
       await service.markCardDone(first.print_id);
       await moveTo(jobId, "delivered");
-      await apply(jobId, "REMAKE_STARTED", { cause: "lens cracked" });
+      await apply(jobId, "REMAKE_STARTED", { cause: "lens cracked", eyes: ["R", "L"] });
       const sent = mine(await poll(), jobId);
       expect(sent.map((c) => c.card.kind)).toEqual(["warranty_remake"]);
       // Once only.
@@ -363,7 +363,7 @@ export function printSuite(service: LmsModuleService): void {
       const [first] = mine(await poll(), jobId);
       await service.markCardDone(first.print_id);
       await moveTo(jobId, "delivered");
-      await apply(jobId, "REMAKE_STARTED", { cause: "lens cracked" });
+      await apply(jobId, "REMAKE_STARTED", { cause: "lens cracked", eyes: ["R", "L"] });
       const [warranty] = mine(await poll(), jobId);
       await service.markCardFailed(warranty.print_id, "other");
       await queueCardFor(container(), jobId, "reprint", "damaged", "u");

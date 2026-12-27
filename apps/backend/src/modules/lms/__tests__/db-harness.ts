@@ -140,3 +140,9 @@ export async function printCard(jobId: string): Promise<void> {
     [jobId, packetHash(job.packet_snapshot)],
   );
 }
+
+/** The lenses of an issue, one per eye: right first, then left. */
+export const pieces = (right: string, left?: string) => [
+  { eye: "R", sku: right },
+  ...(left === undefined ? [] : [{ eye: "L", sku: left }]),
+];

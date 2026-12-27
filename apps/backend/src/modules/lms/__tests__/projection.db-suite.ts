@@ -6,7 +6,7 @@
 import type LmsModuleService from "../service";
 import type { ProductionAction } from "../production";
 import type { BuildPacketResult } from "../types";
-import { printCard, sql } from "./db-harness";
+import { printCard, sql, pieces } from "./db-harness";
 
 const USER = { type: "user" as const, id: "user_lab_1" };
 const SYSTEM = { type: "system" as const, id: "test" };
@@ -19,7 +19,7 @@ const built = (orderId: string): BuildPacketResult => ({
     job_ref: `klear-${orderId}`,
     klear_order_id: orderId,
     frame_sku: "KLR-1",
-    lens_type: "single_vision",
+    lens_type: "non_prescription",
     lens_index: 1.67,
     coating_addons: [],
     prescription: null,
@@ -78,15 +78,15 @@ export function projectionSuite(service: LmsModuleService): void {
       await note(); // ready
       await act(job.id, "PRINTED");
       await note();
-      await act(job.id, "LENS_ISSUED", { lenses: ["LENS-SV-167-M0100", "LENS-SV-167-M0125"] });
+      await act(job.id, "LENS_ISSUED", { lenses: pieces("LENS-PL-167-A", "LENS-PL-167-B") });
       await note();
       await act(job.id, "EDGED");
       await act(job.id, "MOUNTED");
       await act(job.id, "QC_FAILED", { reason: "scratch" });
       await note();
-      await act(job.id, "REMAKE_STARTED", { cause: "scratch" });
+      await act(job.id, "REMAKE_STARTED", { cause: "scratch", eyes: ["R", "L"] });
       await note();
-      await act(job.id, "LENS_ISSUED", { lenses: ["LENS-SV-167-M0100", "LENS-SV-167-M0125"] });
+      await act(job.id, "LENS_ISSUED", { lenses: pieces("LENS-PL-167-A", "LENS-PL-167-B") });
       await act(job.id, "EDGED");
       await act(job.id, "MOUNTED");
       await act(job.id, "QC_PASSED");
@@ -97,7 +97,7 @@ export function projectionSuite(service: LmsModuleService): void {
       await note();
       await system(job.id, "DELIVERED", "delivered:ful_proj_1");
       await note();
-      await act(job.id, "REMAKE_STARTED", { cause: "lens cracked" });
+      await act(job.id, "REMAKE_STARTED", { cause: "lens cracked", eyes: ["R", "L"] });
       await note();
 
       expect(seen).toEqual([
@@ -162,7 +162,7 @@ export function projectionSuite(service: LmsModuleService): void {
       await service.markProjectionDelivered(job.id, p.projection_seq - 1);
       expect((await projection(job.id)).projection_sent_seq).toBe(p.projection_seq);
 
-      await act(job.id, "LENS_ISSUED", { lenses: ["LENS-SV-167-M0100"] });
+      await act(job.id, "LENS_ISSUED", { lenses: pieces("LENS-PL-167-A", "LENS-PL-167-B") });
       expect((await service.listUnsentProjections()).map((j) => j.id)).toContain(job.id);
     });
 

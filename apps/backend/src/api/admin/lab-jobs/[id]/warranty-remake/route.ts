@@ -1,6 +1,6 @@
 import type { MedusaRequest, MedusaResponse } from "@medusajs/framework";
 import { startWarrantyRemake } from "../../../../../modules/lms/rebuild";
-import type { ProductionAction } from "../../../../../modules/lms/production";
+import { ProductionError, eyeList, type ProductionAction } from "../../../../../modules/lms/production";
 import {
   NOT_BUILT,
   actorOf,
@@ -16,7 +16,7 @@ const ONLY_REMAKE: ReadonlySet<ProductionAction> = new Set<ProductionAction>(["R
  * or delivered job whose readable prescription was removed from the packet
  * (that happens some time after delivery).
  *
- *   { action: "REMAKE_STARTED", idempotency_key, expected_version, detail: { cause } }
+ *   { action: "REMAKE_STARTED", idempotency_key, expected_version, detail: { cause, eyes } }
  *
  * The packet is built again from the order, which decrypts the customer's
  * stored prescription, and put back; then the remake is recorded as the
@@ -47,6 +47,14 @@ export async function POST(req: MedusaRequest, res: MedusaResponse): Promise<voi
     bad("detail.cause is required, at most 500 characters");
     return;
   }
+  let eyes: string[];
+  try {
+    eyes = eyeList(body.detail ?? {});
+  } catch (err) {
+    if (!(err instanceof ProductionError)) throw err;
+    bad(err.message);
+    return;
+  }
   const id = req.params.id;
   try {
     const done = await startWarrantyRemake(req.scope, {
@@ -54,6 +62,7 @@ export async function POST(req: MedusaRequest, res: MedusaResponse): Promise<voi
       idempotency_key: body.idempotency_key,
       expected_version: body.expected_version,
       cause,
+      eyes,
       actor_id: actor,
     });
     if (done.outcome === "not_built") {

@@ -37,6 +37,7 @@ export const LAB_ROLE = "lab";
  */
 export const LAB_MAY_REACH: ReadonlyArray<readonly [method: string, path: string]> = [
   ["GET", "/admin/lab-queue"],
+  ["GET", "/admin/lab-stations/:station"],
   ["GET", "/admin/lab-reports"],
   ["GET", "/admin/lab-jobs"],
   ["GET", "/admin/lab-jobs/:id"],

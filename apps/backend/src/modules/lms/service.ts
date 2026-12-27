@@ -27,6 +27,7 @@ import { stableJson } from "./stable-json";
 import { projectedState, type ProjectionColumns } from "./projection";
 import { deliverProjection } from "./projection-sender";
 import { lensNotStocked } from "./readiness";
+import { RESTORED_NEEDS_BOTH, lensPiecesRefusal, oneEyeRefusal } from "./lens-sku";
 import { packetHash } from "./card";
 import {
   ACTIONS,
@@ -35,8 +36,10 @@ import {
   ProductionError,
   bangkokDate,
   decide,
+  eyesToIssue,
   packetForbids,
   writeOffRefusal,
+  type EyeLetter,
   type HoldKind,
   type JobState,
   type ProductionAction,
@@ -210,6 +213,8 @@ export type LabJobRow = {
   frame_product_id: string | null;
   cut_question_pending: boolean;
   next_issue_reason: string;
+  /** The eyes the next issue replaces; null for both (a first issue). */
+  reissue_eyes: EyeLetter[] | null;
   created_at: Date;
   updated_at: Date;
 };
@@ -229,6 +234,7 @@ export type LabJobProductionState = Pick<
   | "hold_kind"
   | "cut_question_pending"
   | "next_issue_reason"
+  | "reissue_eyes"
 >;
 
 export type ProductionEventRow = {
@@ -397,7 +403,8 @@ export type ReleasedWindow = {
 };
 
 const JOB_PRODUCTION_COLUMNS = `"id", "order_id", "stage", "stage_since", "stage_version", "event_seq",
-  "remake_count", "on_hold", "hold_reason", "hold_kind", "cut_question_pending", "next_issue_reason"`;
+  "remake_count", "on_hold", "hold_reason", "hold_kind", "cut_question_pending", "next_issue_reason",
+  "reissue_eyes"`;
 
 /** The job columns an action may set besides the stage. Fixed here so no
  *  column name is ever built from input. */
@@ -408,6 +415,7 @@ const PATCHABLE = [
   "hold_kind",
   "cut_question_pending",
   "next_issue_reason",
+  "reissue_eyes",
 ] as const;
 
 // The transaction manager Medusa hands a module: `execute(sql, params)`
@@ -429,13 +437,16 @@ const NO_PRINTED_CARD =
 /** A printed card of this job for this packet, still in the tray: confirmed
  *  by the agent, not voided, and not shredded at Pack since. A failed card
  *  closed as printed because it MAY be in the tray (`queueCard`,
- *  `markCardDone`) keeps its failure code and does not count. Parameters:
- *  the job's id, the packet's hash. */
+ *  `markCardDone`) keeps its failure code and does not count. Over
+ *  `lab_print p`; which job and which packet is the caller's to add. */
+const PRINTED_CARD_WHERE = `p."status" = 'done' and p."failure_code" is null and p."deleted_at" is null
+     and not exists (select 1 from "production_event" k where k."lab_job_id" = p."lab_job_id" and k."action" = 'PACKED'
+                       and k."created_at" > coalesce(p."done_at", p."fetched_at"))`;
+/** `PRINTED_CARD_WHERE` for one job and its packet. Parameters: the job's
+ *  id, the packet's hash. */
 const PRINTED_CARD_SQL = `exists (
   select 1 from "lab_print" p
-   where p."lab_job_id" = ? and p."packet_hash" = ? and p."status" = 'done' and p."failure_code" is null and p."deleted_at" is null
-     and not exists (select 1 from "production_event" k where k."lab_job_id" = p."lab_job_id" and k."action" = 'PACKED'
-                       and k."created_at" > coalesce(p."done_at", p."fetched_at")))`;
+   where p."lab_job_id" = ? and p."packet_hash" = ? and ${PRINTED_CARD_WHERE})`;
 /** `REOFFER_AFTER_MS` in `card.ts` (2 minutes): a sent card not confirmed
  *  this long is offered again. */
 export const REOFFER_AFTER_MS_SQL = 2 * 60_000;
@@ -1281,8 +1292,29 @@ class LmsModuleService extends MedusaService({
         hold_kind: job.hold_kind ?? null,
         cut_question_pending: job.cut_question_pending,
         next_issue_reason: job.next_issue_reason,
+        reissue_eyes: job.reissue_eyes ?? null,
       };
       const effect = decide(state, action, input.detail ?? {});
+
+      // Only this job's own lenses leave the shelf for it (spec 6.5.4): one
+      // for each eye to issue, each the SKU its packet works out to. Read
+      // under the job's lock, like the card below, and never recorded as a
+      // look: nothing of the packet leaves here, not even in the refusal.
+      if (effect.issue_lenses) {
+        const [row] = await em.execute(`select "packet_snapshot" from "lab_job" where "id" = ?`, [job_id]);
+        const refusal = lensPiecesRefusal(row.packet_snapshot, eyesToIssue(state), effect.issue_lenses);
+        if (refusal) throw new ProductionError("invalid_detail", refusal);
+      }
+
+      // One lens to make again: only where one lens can be had alone.
+      if (effect.patch.reissue_eyes) {
+        if (restoring && effect.patch.reissue_eyes.length === 1) {
+          throw new ProductionError("invalid_detail", RESTORED_NEEDS_BOTH);
+        }
+        const [row] = await em.execute(`select "packet_snapshot" from "lab_job" where "id" = ?`, [job_id]);
+        const refusal = oneEyeRefusal(row.packet_snapshot, effect.patch.reissue_eyes);
+        if (refusal) throw new ProductionError("invalid_detail", refusal);
+      }
 
       // Production starts from the card: no printed card for the packet as
       // it is now, no start. Read under the job's lock, which every packet
@@ -1370,7 +1402,7 @@ class LmsModuleService extends MedusaService({
       // hold) feed nothing into a release and do not wait for one.
       if (
         effect.usage.length > 0 ||
-        effect.return_lenses ||
+        effect.return_eyes ||
         effect.open_cost ||
         effect.receive_cost ||
         effect.invoice_cost ||
@@ -1412,8 +1444,16 @@ class LmsModuleService extends MedusaService({
       }
       for (const column of PATCHABLE) {
         if (column in effect.patch) {
+          const value = (effect.patch as Record<string, unknown>)[column];
+          if (column === "reissue_eyes") {
+            // A text[]: sent as Postgres writes one, since a bound array
+            // would be spread into a list.
+            sets.push(`"reissue_eyes" = ?::text[]`);
+            params.push(Array.isArray(value) ? `{${value.join(",")}}` : null);
+            continue;
+          }
           sets.push(`"${column}" = ?`);
-          params.push((effect.patch as Record<string, unknown>)[column]);
+          params.push(value);
         }
       }
       // A cancelled job's packet is cancelled too, in the same write, so
@@ -1500,34 +1540,42 @@ class LmsModuleService extends MedusaService({
       );
 
       const usage = [...effect.usage];
-      if (effect.return_lenses) {
+      if (effect.return_eyes) {
         // Each lens going back must be one of the LATEST issue: that is the
         // issue the open question is about. Lenses of earlier issues were
         // cut or spoiled. The question closes with this action, so the same
-        // issue can never be returned twice.
-        const held = await em.execute(
-          `select u."sku", (-sum(u."qty"))::int as "held" from "lab_usage" u
-            where u."production_event_id" = (
+        // issue can never be returned twice. The SKU is the one on the
+        // issue's own row: nobody types it.
+        const issued: Array<{ sku: string; eye: EyeLetter | null }> = await em.execute(
+          `select u."sku", u."eye" from "lab_usage" u
+            where u."qty" = -1 and u."production_event_id" = (
               select e."id" from "production_event" e
                where e."lab_job_id" = ? and e."action" = 'LENS_ISSUED'
                order by e."seq" desc limit 1)
-            group by u."sku"`,
+            order by u."id"`,
           [job_id],
         );
-        const available = new Map<string, number>(
-          held.map((r: { sku: string; held: number }) => [r.sku, Number(r.held)]),
-        );
-        for (const s of effect.return_lenses) {
-          const left = available.get(s) ?? 0;
-          if (left < 1) {
+        // Issued before a lens recorded its eye: which one goes back is
+        // known only when all of them do, or when they are the same lens.
+        const eyeless = issued.length > 0 && issued.every((r) => r.eye === null);
+        const eyelessKnown =
+          eyeless &&
+          effect.return_eyes.length <= issued.length &&
+          (effect.return_eyes.length === issued.length || new Set(issued.map((r) => r.sku)).size === 1);
+        effect.return_eyes.forEach((eye, i) => {
+          const row = eyeless ? (eyelessKnown ? issued[i] : undefined) : issued.find((r) => r.eye === eye);
+          if (!row) {
             throw new ProductionError(
               "not_allowed",
-              "a lens can only be returned if it is one of the lenses last issued on this job",
+              eyeless
+                ? "this lens was issued before the lab recorded which eye a lens is for; return both, or record it as cut and tell ops"
+                : `the ${eye} lens is not one of the lenses last issued on this job`,
             );
           }
-          available.set(s, left - 1);
-          usage.push({ sku: s, reason: "return_unused", qty: 1 });
-        }
+          // Which of two eyeless lenses is which was never recorded, so the
+          // row does not claim it.
+          usage.push({ sku: row.sku, reason: "return_unused", qty: 1, eye: eyeless ? undefined : eye });
+        });
       }
       // A usage row belongs to the window in which it is entered, and must
       // never land in a window already released (it would be left out for
@@ -1546,9 +1594,9 @@ class LmsModuleService extends MedusaService({
       for (const line of usage) {
         await em.execute(
           `insert into "lab_usage"
-             ("id", "lab_job_id", "production_event_id", "sku", "reason", "qty", "entered_on",
+             ("id", "lab_job_id", "production_event_id", "sku", "reason", "qty", "eye", "entered_on",
               "created_at", "updated_at")
-           values (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+           values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
           [
             generateEntityId(undefined, "labuse"),
             job_id,
@@ -1556,6 +1604,7 @@ class LmsModuleService extends MedusaService({
             line.sku,
             line.reason,
             line.qty,
+            line.eye ?? null,
             enteredOn,
             now,
             now,
@@ -2849,6 +2898,30 @@ class LmsModuleService extends MedusaService({
     return rows[0]?.printed === true;
   }
 
+  /** Which of these jobs have a printed card for their packet as stored
+   *  now: `hasPrintedCard` for a list. Only the ids leave this method. */
+  async jobsWithPrintedCard(ids: string[]): Promise<Set<string>> {
+    const out = new Set<string>();
+    if (ids.length === 0) return out;
+    const cards: Array<{ lab_job_id: string; packet_hash: string }> = await this.sql((em) =>
+      em.execute(
+        `select p."lab_job_id", p."packet_hash" from "lab_print" p
+          where p."lab_job_id" in (${ids.map(() => "?").join(", ")}) and ${PRINTED_CARD_WHERE}`,
+        ids,
+      ),
+    );
+    if (cards.length === 0) return out;
+    const jobs = (await this.listLabJobs(
+      { id: [...new Set(cards.map((c) => c.lab_job_id))] },
+      { select: ["id", "packet_snapshot"], take: ids.length },
+    )) as unknown as Array<Pick<LabJobRow, "id" | "packet_snapshot">>;
+    for (const job of jobs) {
+      const hash = packetHash(job.packet_snapshot as unknown as Record<string, unknown>);
+      if (cards.some((c) => c.lab_job_id === job.id && c.packet_hash === hash)) out.add(job.id);
+    }
+    return out;
+  }
+
   /** Cancelled jobs with a card that may be on paper, not shredded at Pack
    *  and not yet confirmed shredded (spec 3.3): the queue lists them in
    *  "Pull and shred card". The most recent first. */
@@ -2936,6 +3009,7 @@ function productionState(row: Record<string, unknown>): LabJobProductionState {
     hold_kind: (row.hold_kind ?? null) as HoldKind | null,
     cut_question_pending: row.cut_question_pending as boolean,
     next_issue_reason: row.next_issue_reason as string,
+    reissue_eyes: (row.reissue_eyes ?? null) as EyeLetter[] | null,
   };
 }
 

@@ -2,7 +2,7 @@ import type LmsModuleService from "../service";
 import { bangkokDate } from "../production";
 import { addDays } from "../release";
 import type { BuildPacketResult } from "../types";
-import { printCard, sql, withClient } from "./db-harness";
+import { printCard, sql, withClient, pieces } from "./db-harness";
 
 const OK_BUILD: BuildPacketResult = {
   outcome: "ok",
@@ -10,7 +10,7 @@ const OK_BUILD: BuildPacketResult = {
     job_ref: "klear-order_r",
     klear_order_id: "order_r",
     frame_sku: "KLR-1",
-    lens_type: "single_vision",
+    lens_type: "non_prescription",
     lens_index: 1.67,
     coating_addons: [],
     prescription: null,
@@ -165,7 +165,7 @@ export function releaseSuite(service: LmsModuleService): void {
             act("NOTE", undefined, { text: "x" }).then(() => "done"),
             new Promise((r) => setTimeout(() => r("waiting"), 2000)),
           ]);
-          const pending = act("LENS_ISSUED", 2, { lenses: ["LENS-A", "LENS-B"] });
+          const pending = act("LENS_ISSUED", 2, { lenses: pieces("LENS-A", "LENS-B") });
           const issue = await Promise.race([
             pending.then(() => "done"),
             new Promise((r) => setTimeout(() => r("waiting"), 700)),
@@ -206,7 +206,7 @@ export function releaseSuite(service: LmsModuleService): void {
           idempotency_key: "clamp-test-issued",
           expected_version: 2,
           actor: { type: "user", id: "user_1" },
-          detail: { lenses: ["LENS-A", "LENS-B"] },
+          detail: { lenses: pieces("LENS-A", "LENS-B") },
         });
         expect(await sql(`select distinct entered_on from lab_usage`)).toEqual([
           { entered_on: addDays(releasedTo, 1) },
@@ -277,7 +277,7 @@ export function releaseSuite(service: LmsModuleService): void {
             detail: detail as Record<string, unknown>,
           });
         await act("PRINTED", 1);
-        await act("LENS_ISSUED", 2, { lenses: ["LENS-A", "LENS-B"] });
+        await act("LENS_ISSUED", 2, { lenses: pieces("LENS-A", "LENS-B") });
         const today = bangkokDate(new Date());
         expect(await sql(`select distinct entered_on from lab_usage`)).toEqual([
           { entered_on: today },

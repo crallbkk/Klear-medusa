@@ -6,6 +6,7 @@ import {
   WRITE_OFF_REASON_MAX,
   bangkokDate,
   decide,
+  eyesToIssue,
   quoteState,
   writeOffRefusal,
   type JobState,
@@ -23,14 +24,19 @@ const job = (stage: Stage | null, over: Partial<JobState> = {}): JobState => ({
   ...over,
 });
 
+const PAIR = [
+  { eye: "R", sku: "LENS-A" },
+  { eye: "L", sku: "LENS-B" },
+];
+
 // Details that satisfy each action's own checks, so the table below tests
 // stages only.
 const DETAIL: Partial<Record<ProductionAction, Record<string, unknown>>> = {
-  LENS_ISSUED: { lenses: ["LENS-A", "LENS-B"] },
+  LENS_ISSUED: { lenses: PAIR },
   SENT_TO_LAB: { vendor: "Lab One", quoted_satang: 45000 },
   QC_FAILED: { reason: "axis off" },
-  REMAKE_STARTED: { cause: "edging error" },
-  LENS_SPOILED: { reason: "chipped" },
+  REMAKE_STARTED: { cause: "edging error", eyes: ["R", "L"] },
+  LENS_SPOILED: { reason: "chipped", eyes: ["R"] },
 };
 
 // The design's transition table (section 10.2), written out in full: every
@@ -203,64 +209,132 @@ describe("production rules: writing off a lab quote", () => {
 
 describe("production rules: what an action records", () => {
   it("books each issued lens under the job's current reason", () => {
-    expect(decide(job("printed"), "LENS_ISSUED", { lenses: ["LENS-A", "LENS-B"] }).usage).toEqual([
-      { sku: "LENS-A", reason: "order", qty: -1 },
-      { sku: "LENS-B", reason: "order", qty: -1 },
+    expect(decide(job("printed"), "LENS_ISSUED", { lenses: PAIR }).usage).toEqual([
+      { sku: "LENS-A", reason: "order", qty: -1, eye: "R" },
+      { sku: "LENS-B", reason: "order", qty: -1, eye: "L" },
     ]);
     expect(
-      decide(job("printed", { next_issue_reason: "remake" }), "LENS_ISSUED", { lenses: ["LENS-A"] })
+      decide(job("printed", { next_issue_reason: "remake" }), "LENS_ISSUED", { lenses: [PAIR[0]] })
         .usage,
-    ).toEqual([{ sku: "LENS-A", reason: "remake", qty: -1 }]);
+    ).toEqual([{ sku: "LENS-A", reason: "remake", qty: -1, eye: "R" }]);
   });
 
   it("refuses a lens issue with no lens, three lenses, or a SKU that is not a SKU", () => {
-    for (const lenses of [undefined, [], ["A1", "A2", "A3"], ["lens a"], [42], [""]]) {
+    const bad = [
+      undefined,
+      [],
+      "LENS-A",
+      // The old shape: a bare SKU does not say which eye it is for.
+      ["LENS-A"],
+      ["LENS-A", "LENS-B"],
+      [42],
+      [null],
+      [[]],
+      [{ sku: "LENS-A" }],
+      [{ eye: "R" }],
+      [{ eye: "right", sku: "LENS-A" }],
+      [{ eye: "R", sku: "lens a" }],
+      [{ eye: "R", sku: "" }],
+      [PAIR[0], PAIR[0]],
+      [...PAIR, PAIR[0]],
+    ];
+    for (const lenses of bad) {
       expect(() => decide(job("printed"), "LENS_ISSUED", { lenses })).toThrow(/lens|SKU/);
     }
   });
 
+  it("records the pieces of an issue right first, with nothing else a screen may have sent", () => {
+    const effect = decide(job("printed"), "LENS_ISSUED", {
+      lenses: [{ ...PAIR[1], power: "-2.00" }, PAIR[0]],
+    });
+    expect(effect.detail).toEqual({ lenses: PAIR, reason: "order" });
+    expect(effect.issue_lenses).toEqual(PAIR);
+    expect(effect.patch).toEqual({ reissue_eyes: null });
+  });
+
+  it("needs the eyes on a spoiled lens, a remake and a return", () => {
+    const cases = [
+      [job("edged"), "LENS_SPOILED", { reason: "x" }],
+      [job("qc_failed"), "REMAKE_STARTED", { cause: "x" }],
+      [job("ready", { cut_question_pending: true }), "LENS_RETURNED_UNUSED", {}],
+    ] as const;
+    for (const [state, action, detail] of cases) {
+      for (const eyes of [undefined, [], "R", ["right"], ["R", "R"], ["R", "L", "R"], [null]]) {
+        expect(() => decide(state, action, { ...detail, eyes })).toThrow(/eyes/);
+      }
+      expect(decide(state, action, { ...detail, eyes: ["L", "R"] }).detail.eyes).toEqual(["R", "L"]);
+    }
+  });
+
+  it("issues both eyes at first, and after a spoiled lens or a remake the eyes it named", () => {
+    expect(eyesToIssue({})).toEqual(["R", "L"]);
+    expect(eyesToIssue({ reissue_eyes: null })).toEqual(["R", "L"]);
+    expect(eyesToIssue({ reissue_eyes: [] })).toEqual(["R", "L"]);
+    expect(eyesToIssue({ reissue_eyes: ["L"] })).toEqual(["L"]);
+    expect(eyesToIssue({ reissue_eyes: ["L", "R"] })).toEqual(["R", "L"]);
+  });
+
+  it("keeps a job with one lens in the tray from going to an outside lab", () => {
+    const out = { vendor: "Lab One", quoted_satang: 1 };
+    expect(() => decide(job("printed", { reissue_eyes: ["R"] }), "SENT_TO_LAB", out)).toThrow(/in the tray/);
+    expect(decide(job("printed", { reissue_eyes: ["R", "L"] }), "SENT_TO_LAB", out).patch).toEqual({ reissue_eyes: null });
+  });
+
+  it("starts both eyes again when the prescription changes, and books them as a remake when a lens was in the tray", () => {
+    expect(decide(job("printed"), "RX_CHANGED").patch).toEqual({ reissue_eyes: null });
+    expect(decide(job("printed", { reissue_eyes: ["R"] }), "RX_CHANGED").patch).toEqual({
+      reissue_eyes: null,
+      next_issue_reason: "remake",
+    });
+  });
+
   it("makes the lens after a spoiled one a spoilage replacement", () => {
     for (const stage of ["lens_issued", "edged", "mounted"] as const) {
-      expect(decide(job(stage), "LENS_SPOILED", { reason: "chipped" }).patch).toEqual({
+      expect(decide(job(stage), "LENS_SPOILED", { reason: "chipped", eyes: ["L"] }).patch).toEqual({
         next_issue_reason: "spoilage_replacement",
+        reissue_eyes: ["L"],
       });
     }
   });
 
   it("counts a remake, as spoilage after a QC failure and as a warranty remake after shipping", () => {
-    expect(decide(job("qc_failed"), "REMAKE_STARTED", { cause: "x" }).patch).toEqual({
+    expect(decide(job("qc_failed"), "REMAKE_STARTED", { cause: "x", eyes: ["L"] }).patch).toEqual({
       remake_count: 1,
       next_issue_reason: "spoilage_replacement",
+      reissue_eyes: ["L"],
     });
     expect(
-      decide(job("delivered", { remake_count: 1 }), "REMAKE_STARTED", { cause: "x" }).patch,
-    ).toEqual({ remake_count: 2, next_issue_reason: "remake" });
+      decide(job("delivered", { remake_count: 1 }), "REMAKE_STARTED", { cause: "x", eyes: ["L"] }).patch,
+    ).toEqual({ remake_count: 2, next_issue_reason: "remake", reissue_eyes: ["L"] });
   });
 
   it("asks the cut-or-uncut question only for a lens issued and not yet edged", () => {
     // The reason is not touched here: the answer to the question decides it.
     expect(decide(job("lens_issued"), "RX_CHANGED").patch).toEqual({
       cut_question_pending: true,
+      reissue_eyes: null,
     });
     expect(decide(job("ready", { cut_question_pending: true }), "LENS_CUT_CONFIRMED").patch).toEqual({
       cut_question_pending: false,
       next_issue_reason: "remake",
+      reissue_eyes: null,
     });
     expect(
       decide(job("ready", { cut_question_pending: true }), "LENS_RETURNED_UNUSED", {
-        lenses: ["LENS-A"],
+        eyes: ["R"],
       }),
-    ).toMatchObject({ patch: { cut_question_pending: false }, return_lenses: ["LENS-A"] });
+    ).toMatchObject({ patch: { cut_question_pending: false }, return_eyes: ["R"] });
     // A cancelled job has no next issue to book.
     expect(
       decide(job("cancelled", { cut_question_pending: true }), "LENS_CUT_CONFIRMED").patch,
-    ).toEqual({ cut_question_pending: false });
+    ).toEqual({ cut_question_pending: false, reissue_eyes: null });
     expect(decide(job("lens_issued"), "CANCELLED").patch).toMatchObject({
       cut_question_pending: true,
     });
-    expect(decide(job("edged"), "RX_CHANGED").patch).toEqual({ next_issue_reason: "remake" });
-    expect(decide(job("printed"), "RX_CHANGED").patch).toEqual({});
-    expect(decide(job("sent_to_lab"), "RX_CHANGED").patch).toEqual({});
+    expect(decide(job("printed", { reissue_eyes: ["L"] }), "CANCELLED").patch).toMatchObject({ reissue_eyes: null });
+    expect(decide(job("edged"), "RX_CHANGED").patch).toEqual({ next_issue_reason: "remake", reissue_eyes: null });
+    expect(decide(job("printed"), "RX_CHANGED").patch).toEqual({ reissue_eyes: null });
+    expect(decide(job("sent_to_lab"), "RX_CHANGED").patch).toEqual({ reissue_eyes: null });
   });
 
   it("takes a frame broken in the lab off the shelf as spoilage", () => {
@@ -371,7 +445,7 @@ describe("production rules: an open cut-or-uncut question", () => {
     const open = { cut_question_pending: true };
     expect(() => decide(job("ready", open), "PRINTED")).toThrow(/cut/);
     expect(() =>
-      decide(job("printed", open), "LENS_ISSUED", { lenses: ["LENS-A", "LENS-B"] }),
+      decide(job("printed", open), "LENS_ISSUED", { lenses: PAIR }),
     ).toThrow(/cut/);
     expect(() =>
       decide(job("printed", open), "SENT_TO_LAB", { vendor: "L", quoted_satang: 1 }),

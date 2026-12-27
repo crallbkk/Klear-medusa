@@ -20,7 +20,7 @@ const ok = (orderId: string): BuildPacketResult => ({
     job_ref: `klear-${orderId}`,
     klear_order_id: orderId,
     frame_sku: "KLR-1",
-    lens_type: "single_vision",
+    lens_type: "non_prescription",
     lens_index: 1.67,
     coating_addons: [],
     prescription: null,
@@ -309,7 +309,7 @@ export function writeOffSuite(service: LmsModuleService): void {
       // QC fails, the remake goes out to the same lab again and comes back.
       await act(jobId, "MOUNTED");
       await act(jobId, "QC_FAILED", { reason: "axis" });
-      await act(jobId, "REMAKE_STARTED", { cause: "axis" });
+      await act(jobId, "REMAKE_STARTED", { cause: "axis", eyes: ["R", "L"] });
       await act(jobId, "SENT_TO_LAB", { vendor: "Lab One", quoted_satang: 30000 });
       await act(jobId, "RECEIVED_FROM_LAB");
       const [second] = await sql<{ id: string }>(
