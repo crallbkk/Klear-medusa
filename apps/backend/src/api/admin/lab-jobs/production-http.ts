@@ -247,6 +247,8 @@ const LAB_SEES = [
   "hold_reason",
   "cut_question_pending",
   "next_issue_reason",
+  // Which eyes still need a lens (spec 8.5).
+  "reissue_eyes",
   "rx_redacted_at",
   "created_at",
   "updated_at",

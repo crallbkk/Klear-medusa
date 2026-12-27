@@ -303,8 +303,22 @@ packet builds, and moves from there only through
 this module. What crosses to Klear Operations is totals per release window,
 with no job, order, day or time (next section).
 
-Not built yet: the screens. Until they exist, the lab's steps can only be
-recorded by calling the routes below directly.
+**Each lens has an eye** (spec PHASE-1-SPEC.md 6.5):
+
+1. `LENS_ISSUED` takes `lenses: [{ eye: "R" | "L", sku }]`, and each
+   `lab_usage` row carries the `eye` (null on rows from before
+   `Migration20261226000100`).
+2. A spoiled lens and a remake name the `eyes` to replace. They are kept in
+   `lab_job.reissue_eyes` until the next issue; null means both. A changed
+   prescription, a lens confirmed cut and a cancel clear it.
+3. The writer refuses a lens that is not this job's: the pieces must be
+   exactly the eyes to issue, each with the SKU its eye needs
+   (`lensPiecesRefusal`, read from the packet under the job's lock). The
+   refusal never names the right SKU. A plano job has no SKU to compare
+   with; it takes any lens SKU without a power.
+4. An unused lens goes back by eye: the writer looks up which SKU was
+   issued for it.
+5. `SENT_TO_LAB` is refused while one good lens is in the tray.
 
 ## Following the order
 
@@ -372,6 +386,7 @@ so it will be a button.
 | Route | What it does | Permission |
 |---|---|---|
 | `GET /admin/lab-queue` | Jobs the lab still has work on, each with its board column and whether it is overdue, a count per column, and `needs_ops` (jobs in the exception columns) | `lab_job:read` |
+| `GET /admin/lab-stations/:station` | One bench station's jobs (`pick`, `edge`, `mount`, `qc`, `pack`), oldest order first, with a count of jobs that need ops and of jobs waiting for a card. No order id, no SKU | `lab_job:read` |
 | `GET /admin/lab-reports?weeks=N` | Lenses used per week with spoilage and remake rates, and lenses per job against its remake count. Counts only, no SKU | `lab_job:read` |
 | `GET /admin/lab-jobs`, `GET /admin/lab-jobs/:id` | Jobs, as before, now WITHOUT the packet | `lab_job:read` |
 | `GET /admin/lab-jobs/:id/production` | A job's state, history and outside-lab quotes, the steps it offers now, and the outside labs already used | `lab_job:read` |
@@ -527,8 +542,8 @@ reads them from `GET /ops-feed/lab-alerts`.
 
 ## Screens
 
-Three pages in Medusa Admin (`src/admin/routes/lab`), reached from "Lab" in
-the side menu: the queue board, a job, and reports. What is not drawing is
+Four pages in Medusa Admin (`src/admin/routes/lab`), reached from "Lab" in
+the side menu: the queue board, the stations, a job, and reports. What is not drawing is
 in `src/admin/lib/lab.ts` and is tested against the production rules.
 
 1. **The screens hold no rules.** The queue route says which column a job
@@ -591,17 +606,36 @@ in `src/admin/lib/lab.ts` and is tested against the production rules.
    print leaves the packet off the page, so paper cannot exist with only a
    view on record. A screenshot or a phone photo is outside what software
    can record.
-8. **Not built: lens stock on the job screen.** The snapshot now arrives
-   and the live figures are computed (`lensStock`, see "Lens stock"
-   below), but a job cannot say which lens SKU it needs: no mapping from a
-   prescription to a lens SKU exists (known gap 1). Showing all 277 SKUs
-   on every job is a design choice nobody has made.
+8. **Not built: lens stock on the job screen.** The figures exist
+   (`lensStock`, see "Lens stock" below) and so does the SKU each eye needs
+   (`lens-sku.ts`), but no screen shows them side by side.
 9. **Not built: a person's name in the history.** It shows the admin user
    id. Looking a name up needs Medusa's user route, which a lab role is
    not meant to reach.
 10. **A lens SKU box accepts anything shaped like a SKU**, which includes
     `1.25`. The warning beside free-text boxes is the only guard against a
     lens power typed there.
+11. **The stations** (`/lab/stations`, spec PHASE-1-SPEC.md 5 and 6). A
+   browser is set to one bench station and remembers it. It lists that
+   station's jobs and opens one from a scanned card or a tap, with what the
+   station needs and one Done button. What is not drawing is in
+   `src/admin/lib/station.ts`.
+   1. **Scanning** (`use-scanner.ts`). A scanner types like a keyboard. Keys
+      at most 100 ms apart, ended by Enter, are a scan, except in a text
+      box. The physical key is read, not the letter, so a computer set to
+      Thai or with Caps Lock on reads a card correctly; the scanner itself
+      must be set to a US keyboard. Keys of a scan reach nothing else on the
+      page. On the board, a job and the reports, a scanned card opens the
+      job at the browser's station.
+   2. **Looks.** Opening a job at its own station records a packet view, as
+      "Show packet" does. A job at another station, held, or with no printed
+      card shows a message and no packet. Pack shows no packet and records
+      no view.
+   3. **Ticks at Pick are on the screen only.** Done sends the scanned SKUs
+      and the writer checks them again.
+   4. **The machine drawings** (`machine-screens.tsx`) show what each
+      machine should read. They follow the sellers' videos and are to be
+      checked against the real machines when those arrive.
 
 ## Lab accounts
 
@@ -812,9 +846,9 @@ part 2) to `POST /ops-sync/lens-stock`, bearer secret
 
 Known gaps, to be closed with the parts above:
 
-1. `LENS_ISSUED` checks that each SKU is well formed. It cannot yet check
-   that it is the right lens for the prescription, because no mapping from a
-   prescription to a lens SKU exists in this repository.
+1. Closed: `LENS_ISSUED` checks each lens against the prescription (see
+   "Each lens has an eye" above). The scan is of the shelf or box label, so
+   a lens lying in the wrong bin is caught at the lensmeter, not here.
 2. Closed for jobs whose packet is ours (`queued`). A warranty remake puts
    the prescription back (see "Screens", item 2.1). How it holds together:
    1. The prescription is stored by the writer in the same transaction as

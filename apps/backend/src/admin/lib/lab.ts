@@ -22,6 +22,8 @@ export type LabJob = {
   on_hold: boolean;
   hold_reason?: string | null;
   cut_question_pending: boolean;
+  /** The eyes the next lens issue replaces; null for both. */
+  reissue_eyes?: string[] | null;
   created_at?: string;
   updated_at?: string;
 };
@@ -72,6 +74,73 @@ export type LabCost = {
   written_off_by?: string | null;
   /** For ops only; a lab account is not sent it. */
   written_off_reason?: string | null;
+};
+
+/** What `GET /admin/lab-jobs/:id/production` answers. */
+export type JobResponse = {
+  job: LabJob & {
+    rx_redacted_at?: string | null;
+    next_issue_reason?: string;
+    // The job card (spec 3.3, 4.7).
+    card_shred?: boolean;
+    card_replace?: boolean;
+    card_not_printed?: boolean;
+    card_failure_code?: string | null;
+  };
+  events: LabEvent[];
+  costs: LabCost[];
+  actions: {
+    lab: string[];
+    ops: string[];
+    packet: boolean;
+    retry: boolean;
+    rx_changed: boolean;
+    warranty_remake: boolean;
+    /** Quotes the writer would let this person write off. */
+    write_off: string[];
+    /** A lost or damaged card can be printed again (spec 4.8). */
+    reprint?: boolean;
+    /** "Mark printed" is held back: no card has printed for this packet. */
+    awaiting_card?: boolean;
+  };
+  vendors: string[];
+  printer?: { last_poll_at: string | null; offline: boolean };
+};
+
+/** The packet as the packet route gives it. Held in a screen's memory only. */
+export type Packet = {
+  job_ref: string;
+  klear_order_id?: string;
+  frame_sku: string;
+  lens_type: string;
+  lens_index: number | null;
+  coating_addons: string[];
+  prescription: Record<string, number | null> | null;
+  // Worked out by the packet route (spec 6.3.1.1): the lens each eye needs.
+  lens?: Record<"right" | "left", LensOfEye>;
+  /** The edger's memory slot holding the frame's shape (spec 2.5). */
+  edger_trace_slot?: number | null;
+  // Ops accounts only: a lab account is not given the customer (spec 6.3.1.2).
+  customer?: {
+    name: string;
+    phone: string;
+    delivery_address: {
+      line1: string;
+      line2?: string;
+      city: string;
+      province: string;
+      postal_code: string;
+      country_code: string;
+    };
+  };
+};
+export type LensOfEye = {
+  sku: string | null;
+  sku_problem: string | null;
+  as_cut: { sph: number; cyl: number; axis: number | null } | null;
+  power_problem: string | null;
+  pd_problem?: string | null;
+  edge_pd: number | null;
 };
 
 /** The quotes an invoice could be for: every one not invoiced yet (a
@@ -213,7 +282,7 @@ export function actionLabel(action: string): string {
   return ACTION_LABEL[action] ?? action;
 }
 
-export type FieldKind = "sku" | "text" | "baht" | "date" | "vendor";
+export type FieldKind = "sku" | "text" | "baht" | "date" | "vendor" | "eyes";
 export type ActionField = {
   name: string;
   label: string;
@@ -229,21 +298,28 @@ const reason = (label: string): ActionField => ({
   required: true,
   help: NO_PRESCRIPTION_HERE,
 });
-const lensPair = (first: string): ActionField[] => [
-  { name: "lens_1", label: first, kind: "sku", required: true, help: "The SKU printed on the lens envelope." },
-  {
-    name: "lens_2",
-    label: "Second lens SKU",
-    kind: "sku",
-    required: false,
-    help: "Leave empty when it is one lens only.",
-  },
-];
+/** Which lens or lenses a step is about: "R", "L" or "RL" in the form,
+ *  `["R"]`, `["L"]` or both in the request. */
+const eyes = (label: string): ActionField => ({ name: "eyes", label, kind: "eyes", required: true });
+export const EYE_CHOICES = [
+  { value: "R", label: "Right" },
+  { value: "L", label: "Left" },
+  { value: "RL", label: "Both" },
+] as const;
 
 /** What each step asks for. A step not listed asks for nothing. */
 export const ACTION_FIELDS: Record<string, ActionField[]> = {
-  LENS_ISSUED: lensPair("Lens SKU"),
-  LENS_RETURNED_UNUSED: lensPair("SKU of the lens going back on the shelf"),
+  LENS_ISSUED: [
+    { name: "lens_R", label: "Right lens SKU", kind: "sku", required: false, help: "The SKU on the shelf or box label." },
+    {
+      name: "lens_L",
+      label: "Left lens SKU",
+      kind: "sku",
+      required: false,
+      help: "Leave an eye empty when only the other one is being replaced.",
+    },
+  ],
+  LENS_RETURNED_UNUSED: [eyes("Lens going back on the shelf")],
   SENT_TO_LAB: [
     {
       name: "vendor",
@@ -256,8 +332,8 @@ export const ACTION_FIELDS: Record<string, ActionField[]> = {
     { name: "expected_on", label: "Expected back", kind: "date", required: false },
   ],
   QC_FAILED: [reason("What failed")],
-  REMAKE_STARTED: [{ ...reason("Cause of the remake"), name: "cause" }],
-  LENS_SPOILED: [reason("What happened to the lens")],
+  REMAKE_STARTED: [eyes("Lens to make again"), { ...reason("Cause of the remake"), name: "cause" }],
+  LENS_SPOILED: [eyes("Spoiled lens"), reason("What happened to the lens")],
   FRAME_DAMAGED: [
     { name: "sku", label: "Frame SKU", kind: "sku", required: true, help: "The SKU on the frame bag." },
     reason("What happened to the frame"),
@@ -340,7 +416,7 @@ export function buildDetail(action: string, values: Record<string, string>): Bui
   const fields = fieldsFor(action);
   if (fields.length === 0) return { ok: true, detail: undefined };
   const detail: Record<string, unknown> = {};
-  const lenses: string[] = [];
+  const lenses: Array<{ eye: string; sku: string }> = [];
   for (const field of fields) {
     const typed = (values[field.name] ?? "").trim();
     const bad = (message: string): BuiltDetail => ({ ok: false, field: field.name, message });
@@ -354,10 +430,14 @@ export function buildDetail(action: string, values: Record<string, string>): Bui
         if (!sku) {
           return bad(`${field.label}: type the SKU as printed (capitals, digits, . _ + -).`);
         }
-        if (field.name.startsWith("lens_")) lenses.push(sku);
+        if (field.name.startsWith("lens_")) lenses.push({ eye: field.name.slice("lens_".length), sku });
         else detail[field.name] = sku;
         break;
       }
+      case "eyes":
+        if (!EYE_CHOICES.some((c) => c.value === typed)) return bad(`${field.label}: choose right, left or both.`);
+        detail[field.name] = typed.split("");
+        break;
       case "baht": {
         const satang = bahtToSatang(typed);
         if (satang === null) return bad(`${field.label}: type an amount such as 450 or 450.50.`);
@@ -382,7 +462,10 @@ export function buildDetail(action: string, values: Record<string, string>): Bui
       }
     }
   }
-  if (fields.some((f) => f.name.startsWith("lens_"))) detail.lenses = lenses;
+  if (action === "LENS_ISSUED") {
+    if (lenses.length === 0) return { ok: false, field: "lens_R", message: "Type the SKU of each lens to issue." };
+    detail.lenses = lenses;
+  }
   // An invoice names its quote when the screen knows which one it is for.
   if (action === "LAB_INVOICED" && (values.lab_cost_id ?? "").trim() !== "") {
     detail.lab_cost_id = values.lab_cost_id.trim();
@@ -497,7 +580,15 @@ export function percent(rate: number | null | undefined): string {
 export function eventSummary(event: Pick<LabEvent, "action" | "detail">): string {
   const d = event.detail ?? {};
   const parts: string[] = [];
-  if (Array.isArray(d.lenses)) parts.push(d.lenses.map(String).join(", "));
+  // Older events hold SKUs alone; newer ones say which eye each is for.
+  if (Array.isArray(d.lenses)) {
+    parts.push(
+      d.lenses
+        .map((l) => (l && typeof l === "object" ? `${String(l.eye)}: ${String(l.sku)}` : String(l)))
+        .join(", "),
+    );
+  }
+  if (Array.isArray(d.eyes)) parts.push(d.eyes.map(String).join(" and "));
   if (typeof d.sku === "string") parts.push(d.sku);
   if (typeof d.vendor === "string") parts.push(d.vendor);
   if (typeof d.quoted_satang === "number") parts.push(`quoted ${formatBaht(d.quoted_satang)}`);

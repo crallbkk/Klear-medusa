@@ -8,13 +8,14 @@ import {
   resetDatabase,
   runMigrations,
   sql,
+  pieces,
 } from "./db-harness";
 
 const PACKET: LabJobPacket = {
   job_ref: "klear-order_1",
   klear_order_id: "order_1",
   frame_sku: "KLR-1",
-  lens_type: "single_vision",
+  lens_type: "non_prescription",
   lens_index: 1.67,
   coating_addons: [],
   // Deliberately no real values: these tests never read the prescription.
@@ -152,7 +153,7 @@ export function productionSuite(service: LmsModuleService): void {
       it("refuses update and delete on the event and usage tables", async () => {
         const jobId = await readyJob();
         await act(jobId, "PRINTED");
-        await act(jobId, "LENS_ISSUED", { lenses: ["LENS-SV-167-M0100", "LENS-SV-167-M0125"] });
+        await act(jobId, "LENS_ISSUED", { lenses: pieces("LENS-SV-167-M0100", "LENS-SV-167-M0125") });
         for (const table of ["production_event", "lab_usage"]) {
           await expect(sql(`update ${table} set id = id`)).rejects.toThrow(/insert-only/);
           await expect(sql(`delete from ${table}`)).rejects.toThrow(/insert-only/);
@@ -283,7 +284,7 @@ export function productionSuite(service: LmsModuleService): void {
       it("walks from ready to delivered, numbering every event and booking two lenses to the order", async () => {
         const jobId = await readyJob();
         await act(jobId, "PRINTED");
-        await act(jobId, "LENS_ISSUED", { lenses: ["LENS-SV-167-M0100", "LENS-SV-167-M0125"] });
+        await act(jobId, "LENS_ISSUED", { lenses: pieces("LENS-SV-167-M0100", "LENS-SV-167-M0125") });
         await act(jobId, "EDGED");
         await act(jobId, "MOUNTED");
         await act(jobId, "QC_PASSED");
@@ -328,12 +329,12 @@ export function productionSuite(service: LmsModuleService): void {
         expect(await code(act(jobId, "EDGED"))).toBe("not_allowed");
         expect(await code(act(jobId, "LABELLED"))).toBe("not_allowed");
         expect(await code(act(jobId, "CANCELLED"))).toBe("not_allowed");
-        expect(await code(act(jobId, "LENS_ISSUED", { lenses: ["LENS-1", "LENS-2"] }))).toBe(
+        expect(await code(act(jobId, "LENS_ISSUED", { lenses: pieces("LENS-1", "LENS-2") }))).toBe(
           "not_allowed",
         );
         await act(jobId, "PRINTED");
         expect(await code(act(jobId, "LENS_ISSUED", { lenses: [] }))).toBe("invalid_detail");
-        expect(await code(act(jobId, "LENS_ISSUED", { lenses: ["lower case"] }))).toBe(
+        expect(await code(act(jobId, "LENS_ISSUED", { lenses: pieces("lower case") }))).toBe(
           "invalid_detail",
         );
         expect(await service.listProductionEventsForJob(jobId)).toHaveLength(2);
@@ -342,17 +343,17 @@ export function productionSuite(service: LmsModuleService): void {
       it("books the replacement after a QC failure to spoilage and counts the remake", async () => {
         const jobId = await readyJob();
         await act(jobId, "PRINTED");
-        await act(jobId, "LENS_ISSUED", { lenses: ["LENS-A", "LENS-B"] });
+        await act(jobId, "LENS_ISSUED", { lenses: pieces("LENS-A", "LENS-B") });
         await act(jobId, "EDGED");
         await act(jobId, "MOUNTED");
         await act(jobId, "QC_FAILED", { reason: "axis off" });
-        const remake = await act(jobId, "REMAKE_STARTED", { cause: "edging error" });
+        const remake = await act(jobId, "REMAKE_STARTED", { cause: "edging error", eyes: ["R"] });
         expect(remake.job).toMatchObject({
           stage: "printed",
           remake_count: 1,
           next_issue_reason: "spoilage_replacement",
         });
-        await act(jobId, "LENS_ISSUED", { lenses: ["LENS-A"] });
+        await act(jobId, "LENS_ISSUED", { lenses: pieces("LENS-A") });
         expect(
           await sql(`select sku, reason, qty from lab_usage order by created_at, sku`),
         ).toEqual([
@@ -365,7 +366,7 @@ export function productionSuite(service: LmsModuleService): void {
       it("asks whether the lens was cut when the prescription changes after issue, and puts an uncut lens back", async () => {
         const jobId = await readyJob();
         await act(jobId, "PRINTED");
-        await act(jobId, "LENS_ISSUED", { lenses: ["LENS-A", "LENS-B"] });
+        await act(jobId, "LENS_ISSUED", { lenses: pieces("LENS-A", "LENS-B") });
         const changed = await service.applyProductionAction({
           job_id: jobId,
           action: "RX_CHANGED",
@@ -379,13 +380,7 @@ export function productionSuite(service: LmsModuleService): void {
         });
         // Nothing moves until the question is answered.
         expect(await code(act(jobId, "PRINTED"))).toBe("not_allowed");
-        // Only a lens that was issued on this job can go back.
-        expect(await code(act(jobId, "LENS_RETURNED_UNUSED", { lenses: ["LENS-Z"] }))).toBe(
-          "not_allowed",
-        );
-        const returned = await act(jobId, "LENS_RETURNED_UNUSED", {
-          lenses: ["LENS-A", "LENS-B"],
-        });
+        const returned = await act(jobId, "LENS_RETURNED_UNUSED", { eyes: ["R", "L"] });
         expect(returned.job.cut_question_pending).toBe(false);
         expect(returned.event.to_stage).toBeNull();
         expect(
@@ -396,7 +391,7 @@ export function productionSuite(service: LmsModuleService): void {
         ]);
         // The question is closed: it cannot be answered twice.
         expect(
-          await code(act(jobId, "LENS_RETURNED_UNUSED", { lenses: ["LENS-A"] })),
+          await code(act(jobId, "LENS_RETURNED_UNUSED", { eyes: ["R"] })),
         ).toBe("not_allowed");
         expect(await code(act(jobId, "LENS_CUT_CONFIRMED"))).toBe("not_allowed");
 
@@ -405,7 +400,7 @@ export function productionSuite(service: LmsModuleService): void {
         // The changed prescription's packet is rebuilt before the lab starts again.
         await service.updateJobFromBuild(jobId, ok("order_1"));
         await act(jobId, "PRINTED");
-        await act(jobId, "LENS_ISSUED", { lenses: ["LENS-C", "LENS-D"] });
+        await act(jobId, "LENS_ISSUED", { lenses: pieces("LENS-C", "LENS-D") });
         expect(
           await sql(
             `select reason, sum(qty)::int as qty from lab_usage group by reason order by reason`,
@@ -419,7 +414,7 @@ export function productionSuite(service: LmsModuleService): void {
       it("books the next pair as a remake when the issued lens had been cut", async () => {
         const jobId = await readyJob();
         await act(jobId, "PRINTED");
-        await act(jobId, "LENS_ISSUED", { lenses: ["LENS-A", "LENS-B"] });
+        await act(jobId, "LENS_ISSUED", { lenses: pieces("LENS-A", "LENS-B") });
         await service.applyProductionAction({
           job_id: jobId,
           action: "RX_CHANGED",
@@ -431,7 +426,7 @@ export function productionSuite(service: LmsModuleService): void {
         // The changed prescription's packet is rebuilt before the lab starts again.
         await service.updateJobFromBuild(jobId, ok("order_1"));
         await act(jobId, "PRINTED");
-        await act(jobId, "LENS_ISSUED", { lenses: ["LENS-C", "LENS-D"] });
+        await act(jobId, "LENS_ISSUED", { lenses: pieces("LENS-C", "LENS-D") });
         expect(
           await sql(
             `select reason, sum(qty)::int as qty from lab_usage group by reason order by reason`,
@@ -445,7 +440,7 @@ export function productionSuite(service: LmsModuleService): void {
       it("only puts back a lens from the issue the question is about, never one cut earlier", async () => {
         const jobId = await readyJob();
         await act(jobId, "PRINTED");
-        await act(jobId, "LENS_ISSUED", { lenses: ["LENS-A", "LENS-B"] });
+        await act(jobId, "LENS_ISSUED", { lenses: pieces("LENS-A", "LENS-B") });
         await act(jobId, "EDGED");
         const change = () =>
           service.applyProductionAction({
@@ -458,13 +453,10 @@ export function productionSuite(service: LmsModuleService): void {
         // The changed prescription's packet is rebuilt before the lab starts again.
         await service.updateJobFromBuild(jobId, ok("order_1"));
         await act(jobId, "PRINTED");
-        await act(jobId, "LENS_ISSUED", { lenses: ["LENS-C", "LENS-D"] });
+        await act(jobId, "LENS_ISSUED", { lenses: pieces("LENS-C", "LENS-D") });
         await change();
-        // A and B were cut long ago.
-        expect(
-          await code(act(jobId, "LENS_RETURNED_UNUSED", { lenses: ["LENS-A", "LENS-B"] })),
-        ).toBe("not_allowed");
-        await act(jobId, "LENS_RETURNED_UNUSED", { lenses: ["LENS-C", "LENS-D"] });
+        // A and B were cut long ago: naming the eyes can only mean C and D.
+        await act(jobId, "LENS_RETURNED_UNUSED", { eyes: ["R", "L"] });
         expect(await sql(`select sku from lab_usage where qty > 0 order by sku`)).toEqual([
           { sku: "LENS-C" },
           { sku: "LENS-D" },
@@ -474,9 +466,9 @@ export function productionSuite(service: LmsModuleService): void {
       it("does not count a spoiled lens as one that can go back", async () => {
         const jobId = await readyJob();
         await act(jobId, "PRINTED");
-        await act(jobId, "LENS_ISSUED", { lenses: ["LENS-A", "LENS-B"] });
-        await act(jobId, "LENS_SPOILED", { reason: "chipped" });
-        await act(jobId, "LENS_ISSUED", { lenses: ["LENS-A"] });
+        await act(jobId, "LENS_ISSUED", { lenses: pieces("LENS-A", "LENS-B") });
+        await act(jobId, "LENS_SPOILED", { reason: "chipped", eyes: ["R"] });
+        await act(jobId, "LENS_ISSUED", { lenses: pieces("LENS-A") });
         await service.applyProductionAction({
           job_id: jobId,
           action: "RX_CHANGED",
@@ -484,7 +476,7 @@ export function productionSuite(service: LmsModuleService): void {
           actor: SYSTEM,
         });
         expect(
-          await code(act(jobId, "LENS_RETURNED_UNUSED", { lenses: ["LENS-A", "LENS-A"] })),
+          await code(act(jobId, "LENS_RETURNED_UNUSED", { eyes: ["R", "L"] })),
         ).toBe("not_allowed");
       });
 
@@ -527,7 +519,7 @@ export function productionSuite(service: LmsModuleService): void {
       it("will not put the same lens back twice", async () => {
         const jobId = await readyJob();
         await act(jobId, "PRINTED");
-        await act(jobId, "LENS_ISSUED", { lenses: ["LENS-A", "LENS-B"] });
+        await act(jobId, "LENS_ISSUED", { lenses: pieces("LENS-A", "LENS-B") });
         await service.applyProductionAction({
           job_id: jobId,
           action: "CANCELLED",
@@ -535,9 +527,10 @@ export function productionSuite(service: LmsModuleService): void {
           actor: SYSTEM,
         });
         expect(
-          await code(act(jobId, "LENS_RETURNED_UNUSED", { lenses: ["LENS-A", "LENS-A"] })),
-        ).toBe("not_allowed");
-        await act(jobId, "LENS_RETURNED_UNUSED", { lenses: ["LENS-A"] });
+          await code(act(jobId, "LENS_RETURNED_UNUSED", { eyes: ["R", "R"] })),
+        ).toBe("invalid_detail");
+        await act(jobId, "LENS_RETURNED_UNUSED", { eyes: ["R"] });
+        expect(await code(act(jobId, "LENS_RETURNED_UNUSED", { eyes: ["R"] }))).toBe("not_allowed");
         expect(await sql(`select sku, qty from lab_usage where qty > 0`)).toEqual([
           { sku: "LENS-A", qty: 1 },
         ]);
@@ -685,8 +678,10 @@ export function productionSuite(service: LmsModuleService): void {
 
         it("answers lens stock yes or no for jobs at ready with a usable packet only", async () => {
           const jobId = await readyJob("order_ls_a");
-          // The suite's packet is single vision with no prescription, which a
-          // real build refuses: a data fault, so not stocked (spec 2.3.2).
+          expect(await service.lensStockOfReadyJobs([jobId])).toEqual(new Map([[jobId, false]]));
+          // Single vision with no prescription, which a real build refuses:
+          // a data fault, so not stocked (spec 2.3.2).
+          await sql(`update lab_job set packet_snapshot = jsonb_set(packet_snapshot, '{lens_type}', '"single_vision"') where id = $1`, [jobId]);
           expect(await service.lensStockOfReadyJobs([jobId])).toEqual(new Map([[jobId, true]]));
           await sql(`update lab_job set rx_redacted_at = now() where id = $1`, [jobId]);
           expect((await service.lensStockOfReadyJobs([jobId])).size).toBe(0);
@@ -708,7 +703,7 @@ export function productionSuite(service: LmsModuleService): void {
       it("refuses a warranty remake until the prescription is back in the packet", async () => {
         const jobId = await readyJob();
         await act(jobId, "PRINTED");
-        await act(jobId, "LENS_ISSUED", { lenses: ["LENS-A", "LENS-B"] });
+        await act(jobId, "LENS_ISSUED", { lenses: pieces("LENS-A", "LENS-B") });
         for (const a of ["EDGED", "MOUNTED", "QC_PASSED", "PACKED"] as const) await act(jobId, a);
         for (const a of ["LABELLED", "DELIVERED"] as const) {
           await service.applyProductionAction({
@@ -719,11 +714,11 @@ export function productionSuite(service: LmsModuleService): void {
           });
         }
         await sql(`update lab_job set rx_redacted_at = now() where id = $1`, [jobId]);
-        expect(await code(act(jobId, "REMAKE_STARTED", { cause: "scratched" }))).toBe(
+        expect(await code(act(jobId, "REMAKE_STARTED", { cause: "scratched", eyes: ["R", "L"] }))).toBe(
           "not_allowed",
         );
         await sql(`update lab_job set rx_redacted_at = null where id = $1`, [jobId]);
-        const remake = await act(jobId, "REMAKE_STARTED", { cause: "scratched" });
+        const remake = await act(jobId, "REMAKE_STARTED", { cause: "scratched", eyes: ["R", "L"] });
         expect(remake.job).toMatchObject({
           stage: "printed",
           remake_count: 1,
@@ -814,7 +809,7 @@ export function productionSuite(service: LmsModuleService): void {
             for each row execute function test_fail();`);
         let caught: unknown;
         try {
-          await act(jobId, "LENS_ISSUED", { lenses: ["LENS-SV-167-M0225", "LENS-SV-167-M0250"] });
+          await act(jobId, "LENS_ISSUED", { lenses: pieces("LENS-SV-167-M0225", "LENS-SV-167-M0250") });
         } catch (err) {
           caught = err;
         }
@@ -910,13 +905,13 @@ export function productionSuite(service: LmsModuleService): void {
           idempotency_key: key(),
           expected_version: 2,
           actor: USER,
-          detail: { lenses: ["LENS-A", "LENS-B"] },
+          detail: { lenses: pieces("LENS-A", "LENS-B") },
         };
         await service.applyProductionAction(input);
         expect((await service.applyProductionAction(input)).replayed).toBe(true);
         expect(
           await code(
-            service.applyProductionAction({ ...input, detail: { lenses: ["LENS-X", "LENS-Y"] } }),
+            service.applyProductionAction({ ...input, detail: { lenses: pieces("LENS-X", "LENS-Y") } }),
           ),
         ).toBe("key_reused");
       });
@@ -956,7 +951,7 @@ export function productionSuite(service: LmsModuleService): void {
               idempotency_key: key(),
               expected_version: 1,
               actor: USER,
-              detail: { lenses: ["LENS-A", "LENS-B"] },
+              detail: { lenses: pieces("LENS-A", "LENS-B") },
             }),
           ),
         ).toBe("conflict");
@@ -974,7 +969,7 @@ export function productionSuite(service: LmsModuleService): void {
               idempotency_key: key(),
               expected_version: 2,
               actor: USER,
-              detail: { lenses },
+              detail: { lenses: pieces(lenses[0], lenses[1]) },
             }),
           );
         const results = await Promise.all([
@@ -1035,7 +1030,7 @@ export function productionSuite(service: LmsModuleService): void {
           create trigger test_fail before insert on lab_usage
             for each row execute function test_fail();`);
         await expect(
-          act(jobId, "LENS_ISSUED", { lenses: ["LENS-A", "LENS-B"] }),
+          act(jobId, "LENS_ISSUED", { lenses: pieces("LENS-A", "LENS-B") }),
         ).rejects.toThrow(/could not be recorded/);
         expect(
           await sql(`select stage, stage_version, event_seq from lab_job where id = $1`, [jobId]),

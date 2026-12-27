@@ -225,6 +225,43 @@ export function lensFieldsOf(packet: PacketLike): LensFields | null {
   return out;
 }
 
+const LETTER_EYE = { R: "right", L: "left" } as const;
+
+/**
+ * Spec 6.5.4.2: why these lenses cannot be issued for this packet, or null
+ * when they can: exactly one for each eye to issue, each with that eye's
+ * own SKU. The answer never names the expected SKU (it is the power).
+ *
+ * Plano lenses have no expected SKU (`lensFieldsOf` is null for them), so
+ * any lens is taken except one whose SKU says it has a power.
+ */
+export function lensPiecesRefusal(
+  packet: Record<string, unknown> | null | undefined,
+  toIssue: readonly ("R" | "L")[],
+  pieces: ReadonlyArray<{ eye: "R" | "L"; sku: string }>,
+): string | null {
+  if (pieces.length !== toIssue.length || !toIssue.every((e) => pieces.some((p) => p.eye === e))) {
+    return `scan one lens for each eye to issue (${toIssue.join(" and ")})`;
+  }
+  const lens = packet ? lensFieldsOf(packet) : null;
+  if (lens === null) {
+    if (packet?.lens_type !== "non_prescription") return "this job's packet does not say which lenses it needs";
+    return pieces.some((p) => isPoweredSku(p.sku)) ? "not this job's lens" : null;
+  }
+  for (const p of pieces) {
+    const expected = lens[LETTER_EYE[p.eye]].sku;
+    if (expected === null) return `no stock lens can be issued for the ${p.eye} eye of this job`;
+    if (expected !== p.sku) return `not this job's lens (${p.eye})`;
+  }
+  return null;
+}
+
+/** A stock lens SKU that names a power other than plano. */
+export function isPoweredSku(sku: string): boolean {
+  const m = /^LENS-[A-Z0-9]+-\d{3}-[PM](\d+)-[PM](\d+)$/.exec(sku);
+  return m !== null && (Number(m[1]) !== 0 || Number(m[2]) !== 0);
+}
+
 // ─── Lensmeter tolerances (spec 6.3.6.4) ────────────────────────────────
 //
 // ISO 8980-1 (uncut lenses, Pick) back-vertex power tolerances, as tabled in

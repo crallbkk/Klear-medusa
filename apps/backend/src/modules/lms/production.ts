@@ -144,6 +144,13 @@ export function holdKindOf(detail: Record<string, unknown>): HoldKind | undefine
   return k as HoldKind;
 }
 
+/** An eye as the lab writes it. */
+export const EYE_LETTERS = ["R", "L"] as const;
+export type EyeLetter = (typeof EYE_LETTERS)[number];
+
+/** One lens as it is issued: which eye it is for and the SKU scanned. */
+export type LensPiece = { eye: EyeLetter; sku: string };
+
 /** The part of a job the rules read. */
 export type JobState = {
   stage: Stage | null;
@@ -155,9 +162,19 @@ export type JobState = {
   cut_question_pending: boolean;
   /** The reason the next lens issue will be booked under. */
   next_issue_reason: UsageReason;
+  /** The eyes the next issue replaces, after a spoiled lens or a remake.
+   *  Null (or absent) is a first issue: both eyes (spec 6.5.2). */
+  reissue_eyes?: EyeLetter[] | null;
 };
 
-export type UsageLine = { sku: string; reason: UsageReason; qty: number };
+/** The eyes a job at `printed` still needs a lens for. */
+export function eyesToIssue(job: { reissue_eyes?: readonly string[] | null }): EyeLetter[] {
+  const some = job.reissue_eyes;
+  if (!some || some.length === 0) return [...EYE_LETTERS];
+  return EYE_LETTERS.filter((e) => some.includes(e));
+}
+
+export type UsageLine = { sku: string; reason: UsageReason; qty: number; eye?: EyeLetter };
 
 export type Effect = {
   /** Set when the action moves the job; absent for a note-type action. */
@@ -165,7 +182,7 @@ export type Effect = {
   patch: Partial<
     Pick<
       JobState,
-      "remake_count" | "on_hold" | "cut_question_pending" | "next_issue_reason"
+      "remake_count" | "on_hold" | "cut_question_pending" | "next_issue_reason" | "reissue_eyes"
     > & { hold_reason: string | null; hold_kind: HoldKind | null }
   >;
   usage: UsageLine[];
@@ -180,10 +197,14 @@ export type Effect = {
    *  The reason is stored on the quote only, never on the event: staff may
    *  type a customer's name into it. */
   write_off_cost?: { lab_cost_id: string; reason: string };
-  /** LENS_RETURNED_UNUSED: the SKUs the operator is putting back on the
-   *  shelf. The service checks each was issued on this job and not already
-   *  returned; the rules cannot see earlier events. */
-  return_lenses?: string[];
+  /** LENS_ISSUED: the lenses scanned. The service checks they are this
+   *  job's lenses, one for each eye to issue; the rules cannot see the
+   *  packet. */
+  issue_lenses?: LensPiece[];
+  /** LENS_RETURNED_UNUSED: the eyes whose lens goes back on the shelf. The
+   *  service checks each was in the job's latest issue; the rules cannot
+   *  see earlier events. */
+  return_eyes?: EyeLetter[];
   /** CANCELLED: the packet's `status` is set to cancelled with the stage. */
   cancel_status?: true;
   /** RX_CHANGED: the stored packet is for the old prescription. The job's
@@ -329,14 +350,44 @@ function needQuestionAnswered(job: JobState, action: ProductionAction): void {
   }
 }
 
-function skuList(detail: Record<string, unknown>, what: string): string[] {
-  const lenses = detail.lenses;
-  // A pair is two. One is allowed: after a single spoiled lens only that
-  // one is replaced, and only an uncut one goes back.
-  if (!Array.isArray(lenses) || lenses.length < 1 || lenses.length > 2) {
-    throw new ProductionError("invalid_detail", `"lenses" must list ${what}, one or two`);
+function isEye(v: unknown): v is EyeLetter {
+  return typeof v === "string" && (EYE_LETTERS as readonly string[]).includes(v);
+}
+
+/** `detail.eyes`: "R", "L" or both, no eye twice; always given R first. */
+export function eyeList(detail: Record<string, unknown>): EyeLetter[] {
+  const eyes = detail.eyes;
+  if (
+    !Array.isArray(eyes) ||
+    eyes.length < 1 ||
+    eyes.length > 2 ||
+    !eyes.every(isEye) ||
+    new Set(eyes).size !== eyes.length
+  ) {
+    throw new ProductionError("invalid_detail", `"eyes" must name the eye or eyes: "R", "L" or both`);
   }
-  return lenses.map((l, i) => sku(l, `lens ${i + 1}`));
+  return EYE_LETTERS.filter((e) => eyes.includes(e));
+}
+
+/** `detail.lenses` of an issue: one `{ eye, sku }` per eye, no eye twice.
+ *  Only those two fields are kept. */
+function pieceList(detail: Record<string, unknown>): LensPiece[] {
+  const lenses = detail.lenses;
+  const bad = (): never => {
+    throw new ProductionError(
+      "invalid_detail",
+      `"lenses" must list one { eye, sku } for each lens, one or two, no eye twice`,
+    );
+  };
+  if (!Array.isArray(lenses) || lenses.length < 1 || lenses.length > 2) return bad();
+  const pieces = lenses.map((l): LensPiece => {
+    if (!l || typeof l !== "object" || Array.isArray(l)) return bad();
+    const { eye, sku: s } = l as { eye?: unknown; sku?: unknown };
+    if (!isEye(eye)) return bad();
+    return { eye, sku: sku(s, `the ${eye} lens`) };
+  });
+  if (new Set(pieces.map((p) => p.eye)).size !== pieces.length) return bad();
+  return EYE_LETTERS.flatMap((e) => pieces.filter((p) => p.eye === e));
 }
 
 /**
@@ -375,18 +426,28 @@ export function decide(
     case "LENS_ISSUED": {
       need(job, action, "printed");
       needQuestionAnswered(job, action);
-      const skus = skuList(detail, "the SKU on each lens envelope");
+      const pieces = pieceList(detail);
       return {
         ...none,
         to_stage: "lens_issued",
-        usage: skus.map((s) => ({ sku: s, reason: job.next_issue_reason, qty: -1 })),
-        detail: { lenses: skus, reason: job.next_issue_reason },
+        patch: { reissue_eyes: null },
+        issue_lenses: pieces,
+        usage: pieces.map((p) => ({ sku: p.sku, reason: job.next_issue_reason, qty: -1, eye: p.eye })),
+        detail: { lenses: pieces, reason: job.next_issue_reason },
       };
     }
 
     case "SENT_TO_LAB": {
       need(job, action, "printed");
       needQuestionAnswered(job, action);
+      // The outside lab makes both lenses. A good in-house lens still in
+      // the tray must not go out with the job (spec 6.5.2.1).
+      if (eyesToIssue(job).length < EYE_LETTERS.length) {
+        throw new ProductionError(
+          "not_allowed",
+          "SENT_TO_LAB is not possible while one lens is still in the tray",
+        );
+      }
       // One spelling per lab: inner runs of white space collapsed. Totals
       // are grouped without regard to case as well (see the release).
       const vendor = text(detail, "vendor", 120).replace(/\s+/g, " ");
@@ -395,6 +456,7 @@ export function decide(
       return {
         ...none,
         to_stage: "sent_to_lab",
+        patch: { reissue_eyes: null },
         open_cost: { vendor, quoted_satang, expected_on },
         detail: { vendor, quoted_satang, expected_on },
       };
@@ -423,6 +485,7 @@ export function decide(
     case "REMAKE_STARTED": {
       need(job, action, "qc_failed", "labelled", "delivered");
       const cause = text(detail, "cause");
+      const eyes = eyeList(detail);
       // After a QC failure the replacement lens is production spoilage. After
       // the customer has the glasses it is a warranty remake.
       const warranty = job.stage !== "qc_failed";
@@ -432,8 +495,9 @@ export function decide(
         patch: {
           remake_count: job.remake_count + 1,
           next_issue_reason: warranty ? "remake" : "spoilage_replacement",
+          reissue_eyes: eyes,
         },
-        detail: { cause, warranty },
+        detail: { cause, warranty, eyes },
       };
     }
 
@@ -441,14 +505,17 @@ export function decide(
       need(job, action, "qc_failed");
       return { ...none, to_stage: "edged" };
 
-    case "LENS_SPOILED":
+    case "LENS_SPOILED": {
       need(job, action, "lens_issued", "edged", "mounted");
+      const reason = text(detail, "reason");
+      const eyes = eyeList(detail);
       return {
         ...none,
         to_stage: "printed",
-        patch: { next_issue_reason: "spoilage_replacement" },
-        detail: { reason: text(detail, "reason") },
+        patch: { next_issue_reason: "spoilage_replacement", reissue_eyes: eyes },
+        detail: { reason, eyes },
       };
+    }
 
     case "PACKED":
       need(job, action, "qc_passed");
@@ -472,20 +539,30 @@ export function decide(
 
     case "RX_CHANGED": {
       if (job.stage === null || !BEFORE_LABEL.has(job.stage)) refuse(action, job);
-      const patch: Effect["patch"] = {};
+      // Both eyes are issued again: a lens kept from the old prescription
+      // is wrong too (spec 6.5.2.1).
+      const patch: Effect["patch"] = { reissue_eyes: null };
       // A lens issued and maybe not yet cut: someone must say which, and
       // the answer decides how the next pair is booked (LENS_CUT_CONFIRMED:
       // a remake. LENS_RETURNED_UNUSED: nothing was lost, so no change).
       if (job.stage === "lens_issued") patch.cut_question_pending = true;
       // A lens already cut for the old prescription is lost; the next issue
       // is a remake.
-      if (LENS_CUT.has(job.stage)) patch.next_issue_reason = "remake";
+      // So is the lens in the tray of a job waiting for its other lens.
+      if (LENS_CUT.has(job.stage) || (job.stage === "printed" && job.reissue_eyes?.length)) {
+        patch.next_issue_reason = "remake";
+      }
       return { ...none, to_stage: "ready", patch, packet_outdated: true };
     }
 
     case "CANCELLED": {
       if (job.stage !== null && !BEFORE_LABEL.has(job.stage)) refuse(action, job);
-      const patch: Effect["patch"] = { on_hold: false, hold_reason: null, hold_kind: null };
+      const patch: Effect["patch"] = {
+        on_hold: false,
+        hold_reason: null,
+        hold_kind: null,
+        reissue_eyes: null,
+      };
       if (job.stage === "lens_issued") patch.cut_question_pending = true;
       return { ...none, to_stage: "cancelled", patch, cancel_status: true };
     }
@@ -510,12 +587,12 @@ export function decide(
         );
       }
       {
-        const skus = skuList(detail, "the SKU of each lens going back on the shelf");
+        const eyes = eyeList(detail);
         return {
           ...none,
           patch: { cut_question_pending: false },
-          return_lenses: skus,
-          detail: { lenses: skus },
+          return_eyes: eyes,
+          detail: { eyes },
         };
       }
 
@@ -529,8 +606,8 @@ export function decide(
         ...none,
         patch:
           job.stage === "cancelled"
-            ? { cut_question_pending: false }
-            : { cut_question_pending: false, next_issue_reason: "remake" },
+            ? { cut_question_pending: false, reissue_eyes: null }
+            : { cut_question_pending: false, next_issue_reason: "remake", reissue_eyes: null },
       };
 
     case "HOLD": {
@@ -620,13 +697,13 @@ export function decide(
 // Details that pass every action's own checks. Used only to ask `decide`
 // whether the STAGE allows an action; nothing here is ever stored.
 const SAMPLE_DETAIL: Partial<Record<ProductionAction, Record<string, unknown>>> = {
-  LENS_ISSUED: { lenses: ["SAMPLE"] },
+  LENS_ISSUED: { lenses: [{ eye: "R", sku: "SAMPLE" }] },
   SENT_TO_LAB: { vendor: "sample", quoted_satang: 0 },
   QC_FAILED: { reason: "sample" },
-  REMAKE_STARTED: { cause: "sample" },
-  LENS_SPOILED: { reason: "sample" },
+  REMAKE_STARTED: { cause: "sample", eyes: ["R"] },
+  LENS_SPOILED: { reason: "sample", eyes: ["R"] },
   FRAME_DAMAGED: { sku: "SAMPLE", reason: "sample" },
-  LENS_RETURNED_UNUSED: { lenses: ["SAMPLE"] },
+  LENS_RETURNED_UNUSED: { eyes: ["R"] },
   HOLD: { reason: "sample" },
   LAB_INVOICED: { invoiced_satang: 0 },
   LAB_QUOTE_WRITTEN_OFF: { lab_cost_id: "labcost_SAMPLE", reason: "sample" },
@@ -668,9 +745,10 @@ export function packetForbids(
   // READY and PRINTED need a built packet. A job can be at `ready` with
   // its packet un-built again (a retry whose rebuild now waits for a
   // prescription); the lab must not start on it, and while it stays at
-  // `ready` it can still be rebuilt.
+  // `ready` it can still be rebuilt. LENS_ISSUED checks the lenses against
+  // the packet, so it needs one the lab may be shown (spec 6.5.4.3).
   if (
-    (action === "READY" || action === "PRINTED") &&
+    (action === "READY" || action === "PRINTED" || action === "LENS_ISSUED") &&
     job.status !== "queued" &&
     job.status !== "submitting" &&
     job.status !== "submitted"
@@ -679,7 +757,7 @@ export function packetForbids(
   }
   // Nor can the lab print from a packet whose prescription was removed (the
   // packet route refuses to show it). A rebuild puts it back.
-  if (action === "PRINTED" && job.rx_redacted_at) {
+  if ((action === "PRINTED" || action === "LENS_ISSUED") && job.rx_redacted_at) {
     return "the prescription was removed from this job; rebuild the packet first";
   }
   // A changed prescription replaces the packet. One a lab provider has,
@@ -702,9 +780,10 @@ export function packetForbids(
 
 /** Would the writer accept this action on the job as it stands, given good
  *  details? True for system actions too; who may record it is not asked.
- *  (Four things only the database knows are not asked either: whether a
+ *  (Five things only the database knows are not asked either: whether a
  *  lab quote is waiting for an invoice, whether a quote can be written off
- *  (`writeOffRefusal`), which lenses were issued, and whether a card has
+ *  (`writeOffRefusal`), which lenses were issued, whether the lenses
+ *  scanned are this job's (`lensPiecesRefusal`), and whether a card has
  *  printed for the job's packet (PRINTED needs one: `hasPrintedCard`).) */
 export function wouldAccept(job: JobState & PacketState, action: ProductionAction): boolean {
   if (packetForbids(job, action) !== null) return false;

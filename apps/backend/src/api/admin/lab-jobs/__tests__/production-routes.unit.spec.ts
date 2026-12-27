@@ -644,7 +644,7 @@ describe("every lab route declares a permission", () => {
       .readdirSync(path.join(apiRoot, "admin"), { withFileTypes: true })
       .filter((e) => e.isDirectory() && e.name.startsWith("lab-"))
       .map((e) => path.join(apiRoot, "admin", e.name));
-    expect(labDirs.map((d) => path.basename(d)).sort()).toEqual(["lab-jobs", "lab-queue", "lab-reports"]);
+    expect(labDirs.map((d) => path.basename(d)).sort()).toEqual(["lab-jobs", "lab-queue", "lab-reports", "lab-stations"]);
     for (const file of labDirs.flatMap(routeFiles)) {
       const matcher =
         "/" +

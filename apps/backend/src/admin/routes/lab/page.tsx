@@ -4,6 +4,7 @@ import { Badge, Button, Container, Heading, Text } from "@medusajs/ui";
 import { useQuery } from "@tanstack/react-query";
 import { Link } from "react-router-dom";
 import { sdk } from "../../lib/client";
+import { useOpenJobByScan } from "../../lib/use-scanner";
 import { BOARD_COLUMNS, cardBadge, failureMessage, jobTitle, printerOfflineText, stageLabel, waited, type QueueJob } from "../../lib/lab";
 
 type QueueResponse = {
@@ -73,6 +74,7 @@ const LabQueuePage = () => {
     refetchInterval: 60_000,
   });
 
+  useOpenJobByScan();
   const jobs = data?.jobs ?? [];
   const overdue = jobs.filter((j) => j.overdue);
 
@@ -89,6 +91,9 @@ const LabQueuePage = () => {
           <div className="flex items-center gap-2">
             <Button size="small" variant="secondary" onClick={() => refetch()} isLoading={isFetching}>
               Refresh
+            </Button>
+            <Button asChild size="small" variant="primary">
+              <Link to="/lab/stations">Stations</Link>
             </Button>
             <Button asChild size="small" variant="secondary">
               <Link to="/lab/reports">Reports</Link>

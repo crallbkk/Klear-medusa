@@ -19,6 +19,9 @@ const LabUsage = model
     reason: model.text(),
     // -1 for a piece used, +1 for an uncut lens put back.
     qty: model.number(),
+    // "R" or "L": which eye the lens was issued for or returned from. Null
+    // for a frame, and for lenses issued before eyes were recorded.
+    eye: model.text().nullable(),
     // The Bangkok calendar date the row was entered (not when the work was
     // done), "YYYY-MM-DD". A release window takes rows by this date.
     entered_on: model.text(),

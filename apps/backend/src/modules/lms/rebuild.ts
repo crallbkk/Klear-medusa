@@ -165,6 +165,8 @@ export async function startWarrantyRemake(
     idempotency_key: string;
     expected_version?: number;
     cause: unknown;
+    /** Which lenses are made again: "R", "L" or both. */
+    eyes: unknown;
     actor_id: string;
   },
   // Replaced in tests, which have no order module or vault to build from.
@@ -177,7 +179,7 @@ export async function startWarrantyRemake(
       action: "REMAKE_STARTED",
       idempotency_key: input.idempotency_key,
       expected_version: input.expected_version,
-      detail: { cause: input.cause },
+      detail: { cause: input.cause, eyes: input.eyes },
       actor: { type: "user", id: input.actor_id },
       restore_packet,
     });
@@ -221,7 +223,7 @@ export async function startWarrantyRemake(
       next_issue_reason: current.next_issue_reason as JobState["next_issue_reason"],
     },
     "REMAKE_STARTED",
-    { cause: input.cause },
+    { cause: input.cause, eyes: input.eyes },
   );
 
   const built = await build({ container, orderId: current.order_id });

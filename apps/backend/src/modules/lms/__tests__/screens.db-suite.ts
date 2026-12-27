@@ -10,7 +10,7 @@ import {
 import { reportFrom } from "../board";
 import { startWarrantyRemake } from "../rebuild";
 import { NO_ORDER_FACTS, rxRedactionReason } from "../rx-retention";
-import { printCard, sql } from "./db-harness";
+import { printCard, sql, pieces } from "./db-harness";
 
 const ok = (orderId: string): BuildPacketResult => ({
   outcome: "ok",
@@ -18,7 +18,7 @@ const ok = (orderId: string): BuildPacketResult => ({
     job_ref: `klear-${orderId}`,
     klear_order_id: orderId,
     frame_sku: "KLR-1",
-    lens_type: "single_vision",
+    lens_type: "non_prescription",
     lens_index: 1.67,
     coating_addons: [],
     prescription: null,
@@ -208,13 +208,13 @@ export function screensSuite(service: LmsModuleService): void {
   describe("what a job offers against what the writer accepts", () => {
     // Details good enough for every step, written here.
     const GOOD: Partial<Record<ProductionAction, Record<string, unknown>>> = {
-      LENS_ISSUED: { lenses: ["LENS-A1"] },
+      LENS_ISSUED: { lenses: pieces("LENS-A1", "LENS-A2") },
       SENT_TO_LAB: { vendor: "Lab One", quoted_satang: 1 },
       QC_FAILED: { reason: "r" },
-      REMAKE_STARTED: { cause: "c" },
-      LENS_SPOILED: { reason: "r" },
+      REMAKE_STARTED: { cause: "c", eyes: ["R", "L"] },
+      LENS_SPOILED: { reason: "r", eyes: ["R"] },
       FRAME_DAMAGED: { sku: "FRAME-A1", reason: "r" },
-      LENS_RETURNED_UNUSED: { lenses: ["LENS-A1"] },
+      LENS_RETURNED_UNUSED: { eyes: ["R"] },
       HOLD: { reason: "r" },
       LAB_INVOICED: { invoiced_satang: 1 },
       NOTE: { text: "t" },
@@ -253,7 +253,7 @@ export function screensSuite(service: LmsModuleService): void {
           sql(
             `update lab_job set stage = $2, status = $3, rx_redacted_at = $4,
                     cut_question_pending = $5, on_hold = $6, hold_reason = $7,
-                    next_issue_reason = 'order', remake_count = 0
+                    next_issue_reason = 'order', remake_count = 0, reissue_eyes = null
               where id = $1 returning stage_version`,
             [id, c.stage, c.status, c.redacted ? new Date() : null, c.question, c.hold, c.hold ? "h" : null],
           );
@@ -373,6 +373,7 @@ export function screensSuite(service: LmsModuleService): void {
           idempotency_key: `remake-${++screenKey}-${Date.now()}`,
           expected_version: s.stage_version as number,
           cause: "scratched",
+          eyes: ["R", "L"],
           actor_id: "user_ops",
           ...over,
         },
@@ -397,7 +398,7 @@ export function screensSuite(service: LmsModuleService): void {
       const last = events[events.length - 1];
       expect([last.action, last.actor_type, last.actor_id]).toEqual(["REMAKE_STARTED", "user", "user_ops"]);
       // The record says the prescription was put back, and holds none of it.
-      expect(last.detail).toEqual({ cause: "scratched", warranty: true, prescription_restored: true });
+      expect(last.detail).toEqual({ cause: "scratched", eyes: ["R", "L"], warranty: true, prescription_restored: true });
       expect(decrypted).toBe(1);
     });
 
@@ -411,6 +412,8 @@ export function screensSuite(service: LmsModuleService): void {
       await refused({ expected_version: (before.stage_version as number) + 5 }, "conflict");
       await refused({ cause: "" }, "invalid_detail");
       await refused({ cause: undefined }, "invalid_detail");
+      await refused({ eyes: undefined }, "invalid_detail");
+      await refused({ eyes: ["right"] }, "invalid_detail");
       await sql(`update lab_job set status = 'failed' where id = $1`, [id]);
       await expect(ask(id)).rejects.toMatchObject({ code: "not_allowed" });
       await sql(`update lab_job set status = 'submitted' where id = $1`, [id]);
@@ -445,6 +448,7 @@ export function screensSuite(service: LmsModuleService): void {
             idempotency_key: "remake-moving-0001",
             expected_version: s.stage_version as number,
             cause: "scratched",
+            eyes: ["R", "L"],
             actor_id: "user_ops",
           },
           moving,
@@ -463,6 +467,7 @@ export function screensSuite(service: LmsModuleService): void {
         idempotency_key: "remake-repeat-0001",
         expected_version: s.stage_version as number,
         cause: "scratched",
+        eyes: ["R", "L"],
         actor_id: "user_ops",
       };
       await startWarrantyRemake(container, request, build);
@@ -491,6 +496,7 @@ export function screensSuite(service: LmsModuleService): void {
           idempotency_key: "remake-gone-0001",
           expected_version: s.stage_version as number,
           cause: "scratched",
+          eyes: ["R", "L"],
           actor_id: "user_ops",
         },
         gone,
@@ -506,7 +512,7 @@ export function screensSuite(service: LmsModuleService): void {
       expect(done.outcome).toBe("started");
       expect(decrypted).toBe(0);
       const events = await service.listProductionEventsForJob(job!.id);
-      expect(events[events.length - 1].detail).toEqual({ cause: "scratched", warranty: true });
+      expect(events[events.length - 1].detail).toEqual({ cause: "scratched", eyes: ["R", "L"], warranty: true });
     });
 
     it("lets the writer put a prescription back for a warranty remake and nothing else", async () => {
@@ -520,7 +526,7 @@ export function screensSuite(service: LmsModuleService): void {
           idempotency_key: `writer-${++screenKey}-${Date.now()}`,
           expected_version: s.stage_version as number,
           actor: USER,
-          detail: { cause: "c" },
+          detail: { cause: "c", eyes: ["R"] },
           restore_packet: packet,
           ...over,
         });
@@ -556,11 +562,11 @@ export function screensSuite(service: LmsModuleService): void {
       const qc = await service.createFromBuild(ok("order_qc"));
       for (const [action, detail] of [
         ["PRINTED", undefined],
-        ["LENS_ISSUED", { lenses: ["LENS-A1", "LENS-A2"] }],
+        ["LENS_ISSUED", { lenses: pieces("LENS-A1", "LENS-A2") }],
         ["EDGED", undefined],
         ["MOUNTED", undefined],
         ["QC_FAILED", { reason: "r" }],
-        ["REMAKE_STARTED", { cause: "c" }],
+        ["REMAKE_STARTED", { cause: "c", eyes: ["R", "L"] }],
       ] as const) {
         await act(qc!.id, action, detail as never);
       }
@@ -586,7 +592,7 @@ export function screensSuite(service: LmsModuleService): void {
         idempotency_key: "writer-restore-0001",
         expected_version: s.stage_version as number,
         actor: USER,
-        detail: { cause: "c" },
+        detail: { cause: "c", eyes: ["R"] },
       };
       for (const status of ["failed", "pending_rx", "submitted", "submitting"]) {
         await sql(`update lab_job set status = $2 where id = $1`, [id, status]);
@@ -627,7 +633,7 @@ export function screensSuite(service: LmsModuleService): void {
           idempotency_key: "writer-restore-fail-1",
           expected_version: s.stage_version as number,
           actor: USER,
-          detail: { cause: "c" },
+          detail: { cause: "c", eyes: ["R"] },
           restore_packet: built("order_a").packet,
         });
       } catch (err) {
@@ -671,19 +677,19 @@ export function screensSuite(service: LmsModuleService): void {
       // failure and a remake, and a frame broken on the way.
       const one = await service.createFromBuild(ok("order_a"));
       await act(one!.id, "PRINTED");
-      await act(one!.id, "LENS_ISSUED", { lenses: ["LENS-SV-167-M0100", "LENS-SV-167-M0125"] });
+      await act(one!.id, "LENS_ISSUED", { lenses: pieces("LENS-SV-167-M0100", "LENS-SV-167-M0125") });
 
       const two = await service.createFromBuild(ok("order_b"));
       await act(two!.id, "PRINTED");
-      await act(two!.id, "LENS_ISSUED", { lenses: ["LENS-SV-160-M0200", "LENS-SV-160-M0225"] });
-      await act(two!.id, "LENS_SPOILED", { reason: "chipped" });
-      await act(two!.id, "LENS_ISSUED", { lenses: ["LENS-SV-160-M0200"] });
+      await act(two!.id, "LENS_ISSUED", { lenses: pieces("LENS-SV-160-M0200", "LENS-SV-160-M0225") });
+      await act(two!.id, "LENS_SPOILED", { reason: "chipped", eyes: ["R"] });
+      await act(two!.id, "LENS_ISSUED", { lenses: pieces("LENS-SV-160-M0200") });
       await act(two!.id, "EDGED");
       await act(two!.id, "FRAME_DAMAGED", { sku: "KLR-1", reason: "hinge" });
       await act(two!.id, "MOUNTED");
       await act(two!.id, "QC_FAILED", { reason: "axis off" });
-      await act(two!.id, "REMAKE_STARTED", { cause: "edging" });
-      await act(two!.id, "LENS_ISSUED", { lenses: ["LENS-SV-160-M0200", "LENS-SV-160-M0225"] });
+      await act(two!.id, "REMAKE_STARTED", { cause: "edging", eyes: ["R", "L"] });
+      await act(two!.id, "LENS_ISSUED", { lenses: pieces("LENS-SV-160-M0200", "LENS-SV-160-M0225") });
 
       const report = await service.productionReport(4, new Date());
       if (!sameWeek(NOW)) return;
@@ -731,9 +737,9 @@ export function screensSuite(service: LmsModuleService): void {
     it("takes a returned lens off a job's count", async () => {
       const job = await service.createFromBuild(ok("order_a"));
       await act(job!.id, "PRINTED");
-      await act(job!.id, "LENS_ISSUED", { lenses: ["LENS-SV-167-M0100", "LENS-SV-167-M0125"] });
+      await act(job!.id, "LENS_ISSUED", { lenses: pieces("LENS-SV-167-M0100", "LENS-SV-167-M0125") });
       await service.cancelJob(job!.id);
-      await act(job!.id, "LENS_RETURNED_UNUSED", { lenses: ["LENS-SV-167-M0100"] });
+      await act(job!.id, "LENS_RETURNED_UNUSED", { eyes: ["R"] });
       const report = await service.productionReport(1, NOW);
       expect(report.jobs).toEqual([
         expect.objectContaining({ lenses_issued: 2, lenses_returned: 1, unexplained: 0 }),
@@ -745,20 +751,20 @@ export function screensSuite(service: LmsModuleService): void {
       // Four lenses and a remake: explained. Three lenses and no remake: one over.
       const explained = await service.createFromBuild(ok("order_a"));
       await act(explained!.id, "PRINTED");
-      await act(explained!.id, "LENS_ISSUED", { lenses: ["LENS-A1", "LENS-A2"] });
+      await act(explained!.id, "LENS_ISSUED", { lenses: pieces("LENS-A1", "LENS-A2") });
       await act(explained!.id, "EDGED");
       await act(explained!.id, "MOUNTED");
       await act(explained!.id, "QC_FAILED", { reason: "r" });
-      await act(explained!.id, "REMAKE_STARTED", { cause: "c" });
-      await act(explained!.id, "LENS_ISSUED", { lenses: ["LENS-A1", "LENS-A2"] });
+      await act(explained!.id, "REMAKE_STARTED", { cause: "c", eyes: ["R", "L"] });
+      await act(explained!.id, "LENS_ISSUED", { lenses: pieces("LENS-A1", "LENS-A2") });
       const over = await service.createFromBuild(ok("order_b"));
       await act(over!.id, "PRINTED");
-      await act(over!.id, "LENS_ISSUED", { lenses: ["LENS-A1", "LENS-A2"] });
-      await act(over!.id, "LENS_SPOILED", { reason: "r" });
-      await act(over!.id, "LENS_ISSUED", { lenses: ["LENS-A1"] });
+      await act(over!.id, "LENS_ISSUED", { lenses: pieces("LENS-A1", "LENS-A2") });
+      await act(over!.id, "LENS_SPOILED", { reason: "r", eyes: ["R"] });
+      await act(over!.id, "LENS_ISSUED", { lenses: pieces("LENS-A1") });
       const gone = await service.createFromBuild(ok("order_c"));
       await act(gone!.id, "PRINTED");
-      await act(gone!.id, "LENS_ISSUED", { lenses: ["LENS-A1", "LENS-A2"] });
+      await act(gone!.id, "LENS_ISSUED", { lenses: pieces("LENS-A1", "LENS-A2") });
       await sql(`update lab_job set deleted_at = now() where id = $1`, [gone!.id]);
 
       const report = await service.productionReport(1, new Date());
@@ -778,7 +784,7 @@ export function screensSuite(service: LmsModuleService): void {
       });
       const job = await service.createFromBuild(ok("order_a"));
       await act(job!.id, "PRINTED");
-      await act(job!.id, "LENS_ISSUED", { lenses: ["LENS-SV-167-M0100", "LENS-SV-167-M0125"] });
+      await act(job!.id, "LENS_ISSUED", { lenses: pieces("LENS-SV-167-M0100", "LENS-SV-167-M0125") });
       // Asked from a year ahead, this week's usage is too old to be in it.
       const later = new Date(NOW.getTime() + 370 * 24 * 3600_000);
       const report = await service.productionReport(12, later);

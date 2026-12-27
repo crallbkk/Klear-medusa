@@ -35,13 +35,13 @@ const state = (stage: Stage | null, over: Partial<Job> = {}): Job => ({
 // Details good enough for every action, written here and not taken from
 // the code under test.
 const GOOD: Partial<Record<ProductionAction, Record<string, unknown>>> = {
-  LENS_ISSUED: { lenses: ["LENS-A"] },
+  LENS_ISSUED: { lenses: [{ eye: "R", sku: "LENS-A" }] },
   SENT_TO_LAB: { vendor: "Lab One", quoted_satang: 1 },
   QC_FAILED: { reason: "r" },
-  REMAKE_STARTED: { cause: "c" },
-  LENS_SPOILED: { reason: "r" },
+  REMAKE_STARTED: { cause: "c", eyes: ["R", "L"] },
+  LENS_SPOILED: { reason: "r", eyes: ["R"] },
   FRAME_DAMAGED: { sku: "FRAME-A", reason: "r" },
-  LENS_RETURNED_UNUSED: { lenses: ["LENS-A"] },
+  LENS_RETURNED_UNUSED: { eyes: ["R"] },
   HOLD: { reason: "r" },
   LAB_INVOICED: { invoiced_satang: 1 },
   LAB_QUOTE_WRITTEN_OFF: { lab_cost_id: "labcost_1", reason: "r" },
