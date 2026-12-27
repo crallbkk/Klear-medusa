@@ -1235,6 +1235,18 @@ section 4 is this part. Lenses only; frames are not a medical device here.
 10. **At Edge after a one-eye remake**, the screen says which lens was
    issued this time; the other is edged only if it has not been cut. The LMS
    does not record which lens has been cut.
+11. **One lens alone is refused for a type with no stock SKU**
+    (progressives): it could be neither issued here nor sent out while the
+    other is in the tray. Both are replaced.
+12. **A warranty remake that fetches the prescription again** (blanked 60
+    days after delivery) replaces both lenses: the customer's prescription
+    may have changed since the first pair, and nothing is left to compare
+    the kept lens with. Within the 60 days one lens can be replaced.
+13. **Plano at the edger:** the order has no PD, and a lens without a power
+    needs none. The screen says to leave the PD the edger shows.
+14. **Jobs in production before this is deployed:** a job already back at
+    Pick for one lens has no eye recorded, so it asks for both. Lenses
+    issued before this have no eye; a return of both leaves it empty.
 
 ---
 

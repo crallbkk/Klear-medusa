@@ -41,6 +41,7 @@ const StationsPage = () => {
     queryKey: ["lab-station", station],
     enabled: station !== null,
     queryFn: () => sdk.client.fetch<StationResponse>(`/admin/lab-stations/${station}`),
+    staleTime: 0,
     refetchInterval: 15_000,
   });
 

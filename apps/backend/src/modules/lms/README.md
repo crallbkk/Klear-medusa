@@ -319,6 +319,9 @@ with no job, order, day or time (next section).
 4. An unused lens goes back by eye: the writer looks up which SKU was
    issued for it.
 5. `SENT_TO_LAB` is refused while one good lens is in the tray.
+6. One lens alone cannot be replaced (choose both) when its type has no
+   stock SKU (progressives: the outside lab makes a pair), or when a
+   warranty remake fetches the prescription again.
 
 ## Following the order
 
@@ -556,7 +559,9 @@ in `src/admin/lib/lab.ts` and is tested against the production rules.
 2. **Two things the offer cannot know from the job alone:** whether a lab
    quote exists or is waiting for an invoice (the job route checks the
    quotes for the invoice) and which lenses were issued (the writer
-   refuses a lens that was not). A write-off is offered on each quote, not
+   refuses an eye that had none). The writer also checks two things only
+   when a step is recorded: that the scanned lenses are this job's, and
+   that one lens alone can be replaced ("Each lens has an eye"). A write-off is offered on each quote, not
    on the job: `actions.write_off` lists the quotes `writeOffRefusal`
    allows, for ops accounts only, and the job screen puts a "Write off"
    button on that quote's row, asking for the reason. A written-off quote
@@ -612,9 +617,9 @@ in `src/admin/lib/lab.ts` and is tested against the production rules.
 9. **Not built: a person's name in the history.** It shows the admin user
    id. Looking a name up needs Medusa's user route, which a lab role is
    not meant to reach.
-10. **A lens SKU box accepts anything shaped like a SKU**, which includes
+10. **A frame SKU box accepts anything shaped like a SKU**, which includes
     `1.25`. The warning beside free-text boxes is the only guard against a
-    lens power typed there.
+    lens power typed there. A lens SKU is checked by the writer.
 11. **The stations** (`/lab/stations`, spec PHASE-1-SPEC.md 5 and 6). A
    browser is set to one bench station and remembers it. It lists that
    station's jobs and opens one from a scanned card or a tap, with what the
@@ -645,7 +650,7 @@ This is the gate the design sets before any lab login exists (10.10 items
 
 1. **How.** One check in front of every admin route (`/admin*`, after
    Medusa's own sign-in check). An account that carries the lab mark is
-   answered 403 unless the request is on a short list: the queue, the
+   answered 403 unless the request is on a short list: the queue, the stations, the
    reports, a job, its history, its packet, the lab's steps, and "who am
    I". Every other account passes through exactly as before.
 2. **Why not Medusa's role module.** It checks only routes that declare a

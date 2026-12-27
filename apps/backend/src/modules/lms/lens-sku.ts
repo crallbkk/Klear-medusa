@@ -246,7 +246,7 @@ export function lensPiecesRefusal(
   const lens = packet ? lensFieldsOf(packet) : null;
   if (lens === null) {
     if (packet?.lens_type !== "non_prescription") return "this job's packet does not say which lenses it needs";
-    return pieces.some((p) => isPoweredSku(p.sku)) ? "not this job's lens" : null;
+    return pieces.some((p) => !isPlanoLensSku(p.sku)) ? "not this job's lens" : null;
   }
   for (const p of pieces) {
     const expected = lens[LETTER_EYE[p.eye]].sku;
@@ -256,11 +256,33 @@ export function lensPiecesRefusal(
   return null;
 }
 
-/** A stock lens SKU that names a power other than plano. */
-export function isPoweredSku(sku: string): boolean {
-  const m = /^LENS-[A-Z0-9]+-\d{3}-[PM](\d+)-[PM](\d+)$/.exec(sku);
-  return m !== null && (Number(m[1]) !== 0 || Number(m[2]) !== 0);
+/** A lens SKU that names no power, or only zero powers: what a plano job
+ *  takes. Anything that is not a lens, or names a power in any position
+ *  (`-M200`, `-M200-M050`), is not. */
+export function isPlanoLensSku(sku: string): boolean {
+  return /^LENS-[A-Z0-9]/.test(sku) && !/-[PM]\d*[1-9]\d*(?=-|$)/.test(sku);
 }
+
+/**
+ * Why one eye cannot be replaced alone on this job, or null (spec 6.8.11).
+ * A lens type with no stock SKU is made as a pair by the outside lab: one
+ * eye alone could be neither issued here nor sent out.
+ */
+export function oneEyeRefusal(
+  packet: Record<string, unknown> | null | undefined,
+  eyes: ReadonlyArray<"R" | "L">,
+): string | null {
+  if (eyes.length !== 1 || !packet || packet.lens_type === "non_prescription") return null;
+  const lens = lensFieldsOf(packet);
+  return lens !== null && lens[LETTER_EYE[eyes[0]]].sku === null
+    ? "this lens is not kept in stock and is made as a pair: choose both lenses"
+    : null;
+}
+
+/** A remake whose prescription is fetched back needs both lenses: it may
+ *  not be the one the lens in the glasses was made from (spec 6.8.12). */
+export const RESTORED_NEEDS_BOTH =
+  "the prescription is fetched again for this remake and may have changed since: choose both lenses";
 
 // ─── Lensmeter tolerances (spec 6.3.6.4) ────────────────────────────────
 //

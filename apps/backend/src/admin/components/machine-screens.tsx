@@ -112,8 +112,16 @@ export const BlockerDrawing = ({ eye }: { eye: EyeLetter }) => (
 );
 
 /** The ALE-1200's job screen: what to recall and type in. */
-export const EdgerPanel = ({ slot, pd }: { slot: number | null; pd: Record<EyeLetter, number | null> }) => {
-  const show = (v: number | null) => (v === null ? "?" : v.toFixed(2));
+export const EdgerPanel = ({
+  slot,
+  pd,
+  plano,
+}: {
+  slot: number | null;
+  pd: Record<EyeLetter, number | null>;
+  plano: boolean;
+}) => {
+  const show = (v: number | null) => (v === null ? (plano ? "any" : "?") : v.toFixed(2));
   const row = (y: number, name: string, right: string, left: string) => (
     <g key={name}>
       <text x="20" y={y} fill="#d1d5db" fontSize="16">

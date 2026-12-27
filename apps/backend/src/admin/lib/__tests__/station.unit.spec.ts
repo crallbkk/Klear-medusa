@@ -1,8 +1,10 @@
 import {
   ScanBuffer,
+  StartedOnly,
   classifyScan,
   eyeForLens,
   eyesNeeded,
+  failureTitle,
   hasMeterPanel,
   jobRef,
   lastIssuedEyes,
@@ -10,6 +12,7 @@ import {
   meterReading,
   pathForJob,
   readingInWords,
+  recordPick,
   toleranceLines,
   type KeyPress,
 } from "../station";
@@ -140,6 +143,37 @@ describe("ticking the lenses at Pick (spec 6.5.3)", () => {
   });
 });
 
+describe("Done at Pick (spec 6.1.1)", () => {
+  const at = (stage_version: number) => ({ stage_version });
+  const lenses = [{ eye: "R" as const, sku: "LENS-A" }, { eye: "L" as const, sku: "LENS-B" }];
+  const issue = (v: number) => ["LENS_ISSUED", at(v), { lens_R: "LENS-A", lens_L: "LENS-B" }, { lenses }];
+
+  it("starts the job, then issues on the version that answered", async () => {
+    const post = jest.fn().mockResolvedValueOnce({ job: at(2) }).mockResolvedValueOnce({ job: at(3) });
+    await recordPick(post, "ready", at(1), lenses);
+    expect(post.mock.calls).toEqual([["PRINTED", at(1), {}], issue(2)]);
+  });
+
+  it("only issues when the job was already started: the next press after a half-done one", async () => {
+    const post = jest.fn().mockResolvedValue({ job: at(3) });
+    await recordPick(post, "printed", at(2), lenses);
+    expect(post.mock.calls).toEqual([issue(2)]);
+  });
+
+  it("issues nothing when the start is refused, and says what happened in each case", async () => {
+    const refused = { status: 409, message: "moved" };
+    const post = jest.fn().mockRejectedValue(refused);
+    await expect(recordPick(post, "ready", at(1), lenses)).rejects.toBe(refused);
+    expect(post).toHaveBeenCalledTimes(1);
+    const half = jest.fn().mockResolvedValueOnce({ job: at(2) }).mockRejectedValueOnce(refused);
+    const err = await recordPick(half, "ready", at(1), lenses).catch((e) => e);
+    expect(err).toBeInstanceOf(StartedOnly);
+    expect([refused, err, new Error("network"), new StartedOnly(new Error("network"))].map(failureTitle)).toEqual([
+      "NOT RECORDED", "STARTED, LENSES NOT ISSUED", "NO ANSWER, CHECK THE JOB", "NO ANSWER, CHECK THE JOB",
+    ]);
+  });
+});
+
 describe("what the lensmeter should read (spec 6.3.6)", () => {
   it("writes numbers as the LM-700 does", () => {
     expect([-2, 0, -0, 0.25, -12.5, -0.001].map(meterNumber)).toEqual(["-2.00", "+0.00", "+0.00", "+0.25", "-12.50", "+0.00"]);
@@ -159,6 +193,9 @@ describe("what the lensmeter should read (spec 6.3.6)", () => {
   it("gives the axis tolerance at QC only, and only with a cylinder", () => {
     const power = { sph: -2, cyl: -0.5, axis: 90 };
     expect(toleranceLines(power, "qc").join(" ")).toMatch(/±0\.12 S and ±0\.09 C.*±9°/);
+    // Every reading of a lens this weak is taken again at the fine step.
+    expect(toleranceLines(power, "pick")[0]).toMatch(/always read this lens again at 0\.01/);
+    expect(toleranceLines({ sph: -5, cyl: -0.5, axis: 90 }, "pick")[0]).toMatch(/One step off: re-centre/);
     expect(toleranceLines(power, "pick").join(" ")).not.toMatch(/°/);
     expect(toleranceLines({ sph: -2, cyl: 0, axis: null }, "qc").join(" ")).not.toMatch(/°/);
   });

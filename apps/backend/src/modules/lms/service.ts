@@ -27,7 +27,7 @@ import { stableJson } from "./stable-json";
 import { projectedState, type ProjectionColumns } from "./projection";
 import { deliverProjection } from "./projection-sender";
 import { lensNotStocked } from "./readiness";
-import { lensPiecesRefusal } from "./lens-sku";
+import { RESTORED_NEEDS_BOTH, lensPiecesRefusal, oneEyeRefusal } from "./lens-sku";
 import { packetHash } from "./card";
 import {
   ACTIONS,
@@ -1306,6 +1306,16 @@ class LmsModuleService extends MedusaService({
         if (refusal) throw new ProductionError("invalid_detail", refusal);
       }
 
+      // One lens to make again: only where one lens can be had alone.
+      if (effect.patch.reissue_eyes) {
+        if (restoring && effect.patch.reissue_eyes.length === 1) {
+          throw new ProductionError("invalid_detail", RESTORED_NEEDS_BOTH);
+        }
+        const [row] = await em.execute(`select "packet_snapshot" from "lab_job" where "id" = ?`, [job_id]);
+        const refusal = oneEyeRefusal(row.packet_snapshot, effect.patch.reissue_eyes);
+        if (refusal) throw new ProductionError("invalid_detail", refusal);
+      }
+
       // Production starts from the card: no printed card for the packet as
       // it is now, no start. Read under the job's lock, which every packet
       // write takes, so the packet cannot change before this commits.
@@ -1562,7 +1572,9 @@ class LmsModuleService extends MedusaService({
                 : `the ${eye} lens is not one of the lenses last issued on this job`,
             );
           }
-          usage.push({ sku: row.sku, reason: "return_unused", qty: 1, eye });
+          // Which of two eyeless lenses is which was never recorded, so the
+          // row does not claim it.
+          usage.push({ sku: row.sku, reason: "return_unused", qty: 1, eye: eyeless ? undefined : eye });
         });
       }
       // A usage row belongs to the window in which it is entered, and must

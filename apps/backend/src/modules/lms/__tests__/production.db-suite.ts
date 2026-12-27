@@ -153,7 +153,7 @@ export function productionSuite(service: LmsModuleService): void {
       it("refuses update and delete on the event and usage tables", async () => {
         const jobId = await readyJob();
         await act(jobId, "PRINTED");
-        await act(jobId, "LENS_ISSUED", { lenses: pieces("LENS-SV-167-M0100", "LENS-SV-167-M0125") });
+        await act(jobId, "LENS_ISSUED", { lenses: pieces("LENS-PL-167-A", "LENS-PL-167-B") });
         for (const table of ["production_event", "lab_usage"]) {
           await expect(sql(`update ${table} set id = id`)).rejects.toThrow(/insert-only/);
           await expect(sql(`delete from ${table}`)).rejects.toThrow(/insert-only/);
@@ -284,7 +284,7 @@ export function productionSuite(service: LmsModuleService): void {
       it("walks from ready to delivered, numbering every event and booking two lenses to the order", async () => {
         const jobId = await readyJob();
         await act(jobId, "PRINTED");
-        await act(jobId, "LENS_ISSUED", { lenses: pieces("LENS-SV-167-M0100", "LENS-SV-167-M0125") });
+        await act(jobId, "LENS_ISSUED", { lenses: pieces("LENS-PL-167-A", "LENS-PL-167-B") });
         await act(jobId, "EDGED");
         await act(jobId, "MOUNTED");
         await act(jobId, "QC_PASSED");
@@ -319,8 +319,8 @@ export function productionSuite(service: LmsModuleService): void {
         expect(
           await sql(`select sku, reason, qty from lab_usage order by sku`),
         ).toEqual([
-          { sku: "LENS-SV-167-M0100", reason: "order", qty: -1 },
-          { sku: "LENS-SV-167-M0125", reason: "order", qty: -1 },
+          { sku: "LENS-PL-167-A", reason: "order", qty: -1 },
+          { sku: "LENS-PL-167-B", reason: "order", qty: -1 },
         ]);
       });
 
@@ -809,7 +809,7 @@ export function productionSuite(service: LmsModuleService): void {
             for each row execute function test_fail();`);
         let caught: unknown;
         try {
-          await act(jobId, "LENS_ISSUED", { lenses: pieces("LENS-SV-167-M0225", "LENS-SV-167-M0250") });
+          await act(jobId, "LENS_ISSUED", { lenses: pieces("LENS-PL-167-LEAKA", "LENS-PL-167-LEAKB") });
         } catch (err) {
           caught = err;
         }
@@ -819,7 +819,7 @@ export function productionSuite(service: LmsModuleService): void {
           (caught as Error).stack ?? "",
           JSON.stringify(caught, Object.getOwnPropertyNames(caught as object)),
         ].join("\n");
-        expect(everything).not.toMatch(/M0225|M0250/);
+        expect(everything).not.toMatch(/LEAKA|LEAKB/);
         expect(everything).not.toContain(jobId);
         expect(everything).toMatch(/P0001/);
       });

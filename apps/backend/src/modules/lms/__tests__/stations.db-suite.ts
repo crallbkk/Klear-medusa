@@ -1,5 +1,5 @@
 import type LmsModuleService from "../service";
-import { ProductionError, type ProductionAction } from "../production";
+import { ProductionError, offeredActions, type ProductionAction } from "../production";
 import type { BuildPacketResult } from "../types";
 import { pieces, printCard, sql } from "./db-harness";
 
@@ -130,7 +130,10 @@ export function stationsSuite(service: LmsModuleService): void {
       for (const lenses of [pieces(R), pieces(R, L)]) {
         expect((await refusal(act(id, "LENS_ISSUED", { lenses }))).code).toBe("invalid_detail");
       }
-      // The good lens is in the tray: the job cannot go to an outside lab.
+      // The good lens is in the tray: the job cannot go to an outside lab,
+      // and is not offered it.
+      const offered = offeredActions((await service.retrieveLabJob(id)) as never);
+      expect([offered.includes("SENT_TO_LAB"), offered.includes("LENS_ISSUED")]).toEqual([false, true]);
       expect((await refusal(act(id, "SENT_TO_LAB", { vendor: "Lab One", quoted_satang: 1 }))).code).toBe("not_allowed");
       await act(id, "LENS_ISSUED", { lenses: [{ eye: "L", sku: L }] });
       expect(await row(id)).toMatchObject({ stage: "lens_issued", reissue_eyes: null });
@@ -150,6 +153,47 @@ export function stationsSuite(service: LmsModuleService): void {
       expect((await row(id)).reissue_eyes).toEqual(["R", "L"]);
       await act(id, "SENT_TO_LAB", { vendor: "Lab One", quoted_satang: 1 });
       expect(await row(id)).toMatchObject({ stage: "sent_to_lab", reissue_eyes: null });
+    });
+
+    it("replaces a pair only, never one lens, on a job no stock lens can be issued for", async () => {
+      const job = (await service.createFromBuild({
+        ...built("order_st9"),
+        packet: { ...(built("order_st9") as { packet: object }).packet, lens_type: "progressive_standard", prescription: { ...RX, add_right: 2, add_left: 2 } },
+      } as never))!;
+      await sql(`update lab_job set stage = 'qc_failed' where id = $1`, [job.id]);
+      expect((await refusal(act(job.id, "REMAKE_STARTED", { cause: "c", eyes: ["R"] }))).code).toBe("invalid_detail");
+      expect((await row(job.id)).stage).toBe("qc_failed");
+      await act(job.id, "REMAKE_STARTED", { cause: "c", eyes: ["R", "L"] });
+      await act(job.id, "SENT_TO_LAB", { vendor: "Lab One", quoted_satang: 1 });
+      expect((await row(job.id)).stage).toBe("sent_to_lab");
+    });
+
+    it("carries a one-eye warranty remake through to the issue, and wants both when the prescription was fetched again", async () => {
+      const id = await printed("order_st10");
+      await act(id, "LENS_ISSUED", { lenses: pieces(R, L) });
+      await sql(`update lab_job set stage = 'delivered' where id = $1`, [id]);
+      await act(id, "REMAKE_STARTED", { cause: "scratched", eyes: ["L"] });
+      await act(id, "LENS_ISSUED", { lenses: [{ eye: "L", sku: L }] });
+      expect((await usage(id)).slice(2)).toEqual([{ sku: L, eye: "L", reason: "remake", qty: -1 }]);
+
+      await sql(`update lab_job set stage = 'delivered' where id = $1`, [id]);
+      await service.redactJobRx(id);
+      const restore = async (eyes: string[]) => {
+        const job = await service.retrieveLabJob(id);
+        return service.applyProductionAction({
+          job_id: id,
+          action: "REMAKE_STARTED",
+          idempotency_key: `stations-restore-${++n}-${Date.now()}`,
+          expected_version: job.stage_version,
+          actor: { type: "user", id: "user_ops" },
+          detail: { cause: "scratched", eyes },
+          restore_packet: (built("order_st10", { sph_right: -3 }) as unknown as { packet: never }).packet,
+        });
+      };
+      expect((await refusal(restore(["L"]))).code).toBe("invalid_detail");
+      expect((await row(id)).stage).toBe("delivered");
+      await restore(["R", "L"]);
+      expect(await row(id)).toMatchObject({ stage: "printed", reissue_eyes: ["R", "L"] });
     });
 
     it("issues both eyes, as a remake, when the prescription changes with one lens in the tray", async () => {
@@ -204,7 +248,10 @@ export function stationsSuite(service: LmsModuleService): void {
       const differ = await older("order_old1", R, L);
       expect((await refusal(act(differ, "LENS_RETURNED_UNUSED", { eyes: ["L"] }))).code).toBe("not_allowed");
       await act(differ, "LENS_RETURNED_UNUSED", { eyes: ["R", "L"] });
-      expect((await usage(differ)).filter((u) => u.qty > 0).map((u) => u.sku).sort()).toEqual([R, L].sort());
+      const back = (await usage(differ)).filter((u) => u.qty > 0);
+      expect(back.map((u) => u.sku).sort()).toEqual([R, L].sort());
+      // Which was which was never recorded, and the rows do not guess.
+      expect(back.map((u) => u.eye)).toEqual([null, null]);
       const same = await older("order_old2", R, R);
       await act(same, "LENS_RETURNED_UNUSED", { eyes: ["L"] });
       expect((await usage(same)).filter((u) => u.qty > 0).map((u) => u.sku)).toEqual([R]);

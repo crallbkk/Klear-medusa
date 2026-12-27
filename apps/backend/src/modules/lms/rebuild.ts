@@ -2,7 +2,8 @@ import type { MedusaContainer } from "@medusajs/framework/types";
 import { LMS_MODULE, LabJobNotRebuildableError } from "./service";
 import type LmsModuleService from "./service";
 import { buildLabJobPacket } from "./build-packet";
-import { ProductionError, decide, type JobState } from "./production";
+import { RESTORED_NEEDS_BOTH } from "./lens-sku";
+import { ProductionError, decide, eyeList, type JobState } from "./production";
 import type { LabJobPacket } from "./types";
 
 type LabJobRow = Awaited<ReturnType<LmsModuleService["updateJobFromBuild"]>>;
@@ -225,6 +226,10 @@ export async function startWarrantyRemake(
     "REMAKE_STARTED",
     { cause: input.cause, eyes: input.eyes },
   );
+  // The writer refuses this too; here nothing has been decrypted yet.
+  if (eyeList({ eyes: input.eyes }).length === 1) {
+    throw new ProductionError("invalid_detail", RESTORED_NEEDS_BOTH);
+  }
 
   const built = await build({ container, orderId: current.order_id });
   if (built.outcome !== "ok") return { outcome: "not_built", buildOutcome: built.outcome };

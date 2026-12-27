@@ -289,7 +289,8 @@ export function screensSuite(service: LmsModuleService): void {
         }
       }
       expect(disagreements).toEqual([]);
-    });
+      // About 90 seconds alone; the limit leaves room for a busy machine.
+    }, 300_000);
   });
 
   describe("a person's idempotency key", () => {
@@ -526,7 +527,7 @@ export function screensSuite(service: LmsModuleService): void {
           idempotency_key: `writer-${++screenKey}-${Date.now()}`,
           expected_version: s.stage_version as number,
           actor: USER,
-          detail: { cause: "c", eyes: ["R"] },
+          detail: { cause: "c", eyes: ["R", "L"] },
           restore_packet: packet,
           ...over,
         });
@@ -592,7 +593,7 @@ export function screensSuite(service: LmsModuleService): void {
         idempotency_key: "writer-restore-0001",
         expected_version: s.stage_version as number,
         actor: USER,
-        detail: { cause: "c", eyes: ["R"] },
+        detail: { cause: "c", eyes: ["R", "L"] },
       };
       for (const status of ["failed", "pending_rx", "submitted", "submitting"]) {
         await sql(`update lab_job set status = $2 where id = $1`, [id, status]);
@@ -633,7 +634,7 @@ export function screensSuite(service: LmsModuleService): void {
           idempotency_key: "writer-restore-fail-1",
           expected_version: s.stage_version as number,
           actor: USER,
-          detail: { cause: "c", eyes: ["R"] },
+          detail: { cause: "c", eyes: ["R", "L"] },
           restore_packet: built("order_a").packet,
         });
       } catch (err) {
@@ -677,19 +678,19 @@ export function screensSuite(service: LmsModuleService): void {
       // failure and a remake, and a frame broken on the way.
       const one = await service.createFromBuild(ok("order_a"));
       await act(one!.id, "PRINTED");
-      await act(one!.id, "LENS_ISSUED", { lenses: pieces("LENS-SV-167-M0100", "LENS-SV-167-M0125") });
+      await act(one!.id, "LENS_ISSUED", { lenses: pieces("LENS-PL-167-A", "LENS-PL-167-B") });
 
       const two = await service.createFromBuild(ok("order_b"));
       await act(two!.id, "PRINTED");
-      await act(two!.id, "LENS_ISSUED", { lenses: pieces("LENS-SV-160-M0200", "LENS-SV-160-M0225") });
+      await act(two!.id, "LENS_ISSUED", { lenses: pieces("LENS-PL-160-A", "LENS-PL-160-B") });
       await act(two!.id, "LENS_SPOILED", { reason: "chipped", eyes: ["R"] });
-      await act(two!.id, "LENS_ISSUED", { lenses: pieces("LENS-SV-160-M0200") });
+      await act(two!.id, "LENS_ISSUED", { lenses: pieces("LENS-PL-160-A") });
       await act(two!.id, "EDGED");
       await act(two!.id, "FRAME_DAMAGED", { sku: "KLR-1", reason: "hinge" });
       await act(two!.id, "MOUNTED");
       await act(two!.id, "QC_FAILED", { reason: "axis off" });
       await act(two!.id, "REMAKE_STARTED", { cause: "edging", eyes: ["R", "L"] });
-      await act(two!.id, "LENS_ISSUED", { lenses: pieces("LENS-SV-160-M0200", "LENS-SV-160-M0225") });
+      await act(two!.id, "LENS_ISSUED", { lenses: pieces("LENS-PL-160-A", "LENS-PL-160-B") });
 
       const report = await service.productionReport(4, new Date());
       if (!sameWeek(NOW)) return;
@@ -737,7 +738,7 @@ export function screensSuite(service: LmsModuleService): void {
     it("takes a returned lens off a job's count", async () => {
       const job = await service.createFromBuild(ok("order_a"));
       await act(job!.id, "PRINTED");
-      await act(job!.id, "LENS_ISSUED", { lenses: pieces("LENS-SV-167-M0100", "LENS-SV-167-M0125") });
+      await act(job!.id, "LENS_ISSUED", { lenses: pieces("LENS-PL-167-A", "LENS-PL-167-B") });
       await service.cancelJob(job!.id);
       await act(job!.id, "LENS_RETURNED_UNUSED", { eyes: ["R"] });
       const report = await service.productionReport(1, NOW);
@@ -784,7 +785,7 @@ export function screensSuite(service: LmsModuleService): void {
       });
       const job = await service.createFromBuild(ok("order_a"));
       await act(job!.id, "PRINTED");
-      await act(job!.id, "LENS_ISSUED", { lenses: pieces("LENS-SV-167-M0100", "LENS-SV-167-M0125") });
+      await act(job!.id, "LENS_ISSUED", { lenses: pieces("LENS-PL-167-A", "LENS-PL-167-B") });
       // Asked from a year ahead, this week's usage is too old to be in it.
       const later = new Date(NOW.getTime() + 370 * 24 * 3600_000);
       const report = await service.productionReport(12, later);

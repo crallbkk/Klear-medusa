@@ -20,17 +20,20 @@ import {
 } from "../lib/lab";
 import { signalAccepted, signalRefused } from "../lib/refusal";
 import {
+  StartedOnly,
   EYE_OF,
   EYE_WORD,
   STATION_LABEL,
   classifyScan,
   eyeForLens,
   eyesNeeded,
+  failureTitle,
   hasMeterPanel,
   jobRef,
   lastIssuedEyes,
   lensProblem,
   meterNumber,
+  recordPick,
   stageAtStation,
   type EyeLetter,
   type Scan,
@@ -75,7 +78,11 @@ export const StationJob = ({
   const { data, error, isError, dataUpdatedAt, refetch } = useQuery({
     queryKey: ["lab-job", id],
     queryFn: () => sdk.client.fetch<JobResponse>(`/admin/lab-jobs/${id}/production`),
-    refetchInterval: 15_000,
+    // The admin keeps answers fresh for 90 seconds; a job moves faster.
+    staleTime: 0,
+    // A job that never opened is not asked for again by itself: each try
+    // would sound the alarm anew.
+    refetchInterval: (q) => (q.state.data ? 15_000 : false),
     refetchOnWindowFocus: "always",
     // A card that opens nothing should say so at once.
     retry: false,
@@ -85,10 +92,24 @@ export const StationJob = ({
   const [form, setForm] = useState<Form | null>(null);
   const [problems, setProblems] = useState(false);
   const [alert, setAlert] = useState<Alert | null>(null);
-  const [ticks, setTicks] = useState<Ticks>({});
+  // Ticks belong to the round of picking they were scanned in: once the job
+  // has moved on, a lens needed again must be scanned again.
+  const [scanned, setScanned] = useState<{ version: number; ticks: Ticks }>({ version: -1, ticks: {} });
+  // Is this screen still the one shown? A step can be answered after.
+  const alive = useRef(false);
+  useEffect(() => {
+    alive.current = true;
+    return () => {
+      alive.current = false;
+    };
+  }, []);
   const refuse = (title: string, text: string) => {
     signalRefused();
-    setAlert({ title, text });
+    if (alive.current) setAlert({ title, text });
+    else toast.error(`${jobRef(id)}: ${text}`);
+  };
+  const close = () => {
+    if (alive.current) onClose();
   };
 
   const reload = () =>
@@ -106,6 +127,9 @@ export const StationJob = ({
 
   const job = data?.job;
   const actions = data?.actions;
+  const version = job?.stage_version ?? -1;
+  const ticks = scanned.version === version ? scanned.ticks : {};
+  const setTicks = (next: Ticks) => setScanned({ version, ticks: next });
   const at = stationOf(job?.stage);
   const here = at === station;
   const stopped = !!job && (job.on_hold || job.cut_question_pending);
@@ -149,7 +173,7 @@ export const StationJob = ({
     if (!stale) return;
     setShown(null);
     // Ticks were for the old prescription's lenses.
-    setTicks({});
+    setScanned({ version: -1, ticks: {} });
     refuse("THE PACKET CHANGED", "Check the numbers again before going on.");
   }, [stale]);
   // One look per opening, and one more when a changed packet was dropped.
@@ -218,8 +242,9 @@ export const StationJob = ({
       signalAccepted();
       await reload();
     } catch (err) {
-      refuse("NOT RECORDED", failureMessage(err));
-      if ((err as { status?: number })?.status === 409) setForm(null);
+      const why = err instanceof StartedOnly ? err.why : err;
+      refuse(failureTitle(err), failureMessage(why));
+      if ((why as { status?: number })?.status === 409) setForm(null);
       await reload();
     } finally {
       setBusy(false);
@@ -229,20 +254,22 @@ export const StationJob = ({
   const done = () =>
     run(async () => {
       if (!job) return;
-      let on: At = { stage_version: job.stage_version, event_seq: job.event_seq };
+      const on: At = { stage_version: job.stage_version, event_seq: job.event_seq };
       if (station === "pick") {
         // Two steps, each with its own key. If the second is refused the job
         // is started and still in this queue.
-        if (job.stage === "ready") on = (await post("PRINTED", on, {})).job;
-        const lenses = needed.map((eye) => ({ eye, sku: ticks[eye] as string }));
-        const values = Object.fromEntries(lenses.map((l) => [`lens_${l.eye}`, l.sku]));
-        await post("LENS_ISSUED", on, values, { lenses });
+        await recordPick(
+          post,
+          job.stage,
+          on,
+          needed.map((eye) => ({ eye, sku: ticks[eye] as string })),
+        );
       } else {
         await post(doneStep, on, {});
       }
       const next = STATIONS[STATIONS.indexOf(station) + 1];
       toast.success(`${jobRef(id)}: done${next ? `, take it to ${STATION_LABEL[next].toUpperCase()}` : ""}`);
-      onClose();
+      close();
     });
 
   const openForm = (action: string) => {
@@ -292,7 +319,7 @@ export const StationJob = ({
   return (
     <div className="flex flex-col gap-3">
       <style>{NOT_ON_PAPER}</style>
-      {alert ? <BigAlert {...alert} /> : null}
+      {alert && !form && !problems ? <BigAlert {...alert} /> : null}
       <Container className="divide-y p-0">
         <div className="flex flex-wrap items-center justify-between gap-3 px-6 py-4">
           <div className="flex items-center gap-3">
@@ -312,9 +339,7 @@ export const StationJob = ({
           </div>
         </div>
 
-        {isError ? (
-          <Line error>This job could not be refreshed and may be out of date.</Line>
-        ) : null}
+        {isError ? <Line error>This job could not be refreshed and may be out of date.</Line> : null}
         {!here ? (
           <Line error big>
             {at
@@ -322,7 +347,11 @@ export const StationJob = ({
               : `This job is not at a station: ${stageLabel(job.stage)}.`}
           </Line>
         ) : null}
-        {job.on_hold ? <Line error big>On hold{job.hold_reason ? `: ${job.hold_reason}` : ""}. Tell ops.</Line> : null}
+        {job.on_hold ? (
+          <Line error big>
+            On hold{job.hold_reason ? `: ${job.hold_reason}` : ""}. Tell ops.
+          </Line>
+        ) : null}
         {job.cut_question_pending ? (
           <Line error big>
             A lens was issued on this job. Was it cut? Answer on the full job page before anything else is done.
@@ -342,7 +371,11 @@ export const StationJob = ({
               : "This job cannot be worked on right now. See the full job page."}
           </Line>
         ) : null}
-        {workable && needsPacket && !lookAllowed ? <Line error big>This job has no packet to work from right now.</Line> : null}
+        {workable && needsPacket && !lookAllowed ? (
+          <Line error big>
+            This job has no packet to work from right now.
+          </Line>
+        ) : null}
         {lookFailed ? (
           <div className="flex flex-wrap items-center gap-3 px-6 py-4">
             <Text size="large" className="text-ui-fg-error">
@@ -358,7 +391,11 @@ export const StationJob = ({
         {packet ? (
           <div className="lab-packet flex flex-col gap-6 px-6 py-6">
             {station === "pick" ? (
-              <PickView packet={packet} needed={needed} ticks={ticks} onTyped={(text) => takeScan(classifyScan(text))}
+              <PickView
+                packet={packet}
+                needed={needed}
+                ticks={ticks}
+                onTyped={(text) => takeScan(classifyScan(text))}
                 onUntick={(eye) => {
                   setAlert(null);
                   setTicks({ ...ticks, [eye]: undefined });
@@ -381,12 +418,24 @@ export const StationJob = ({
 
         <div className="bg-ui-bg-base sticky bottom-0 flex flex-wrap items-center gap-3 rounded-b-lg px-6 py-4">
           {here && !stopped && !failedQc ? (
-            <Button size="xlarge" className="min-h-16 px-10 text-2xl" disabled={!canDone || busy} isLoading={busy} onClick={() => void done()}>
+            <Button
+              size="xlarge"
+              className="min-h-16 px-10 text-2xl"
+              disabled={!canDone || busy}
+              isLoading={busy}
+              onClick={() => void done()}
+            >
               Done{nextStation ? ` → ${STATION_LABEL[nextStation].toUpperCase()}` : ""}
             </Button>
           ) : null}
           {station === "qc" && packet && actions.lab.includes("QC_FAILED") ? (
-            <Button size="xlarge" variant="danger" className="min-h-16" disabled={busy} onClick={() => openForm("QC_FAILED")}>
+            <Button
+              size="xlarge"
+              variant="danger"
+              className="min-h-16"
+              disabled={busy}
+              onClick={() => openForm("QC_FAILED")}
+            >
               Failed QC
             </Button>
           ) : null}
@@ -404,7 +453,7 @@ export const StationJob = ({
                     void run(async () => {
                       await post("REWORK", { stage_version: job.stage_version, event_seq: job.event_seq }, {});
                       toast.success(`${jobRef(id)}: take it back to MOUNT`);
-                      onClose();
+                      close();
                     })
                   }
                 >
@@ -412,7 +461,13 @@ export const StationJob = ({
                 </Button>
               ) : null}
               {actions.lab.includes("REMAKE_STARTED") ? (
-                <Button size="xlarge" variant="secondary" className="min-h-16" disabled={busy} onClick={() => openForm("REMAKE_STARTED")}>
+                <Button
+                  size="xlarge"
+                  variant="secondary"
+                  className="min-h-16"
+                  disabled={busy}
+                  onClick={() => openForm("REMAKE_STARTED")}
+                >
                   Remake: new lens → PICK
                 </Button>
               ) : null}
@@ -427,15 +482,28 @@ export const StationJob = ({
         </div>
       </Container>
 
-      <Drawer open={problems} onOpenChange={setProblems}>
+      <Drawer
+        open={problems}
+        onOpenChange={(open) => {
+          setAlert(null);
+          setProblems(open);
+        }}
+      >
         <Drawer.Content>
           <Drawer.Header>
             <Drawer.Title>Problem with {jobRef(id)}</Drawer.Title>
             <Drawer.Description>Choose what happened.</Drawer.Description>
           </Drawer.Header>
           <Drawer.Body className="flex flex-col gap-3">
+            {alert ? <BigAlert {...alert} /> : null}
             {offeredProblems.map((action) => (
-              <Button key={action} size="xlarge" variant="secondary" className="min-h-14 w-full" onClick={() => openForm(action)}>
+              <Button
+                key={action}
+                size="xlarge"
+                variant="secondary"
+                className="min-h-14 w-full"
+                onClick={() => openForm(action)}
+              >
                 {actionLabel(action)}
               </Button>
             ))}
@@ -450,6 +518,7 @@ export const StationJob = ({
             <Drawer.Description>Recorded in the job's history against your account.</Drawer.Description>
           </Drawer.Header>
           <Drawer.Body className="flex flex-col gap-4">
+            {alert ? <BigAlert {...alert} /> : null}
             {form
               ? fieldsFor(form.action).map((field) => (
                   <FieldInput
@@ -481,7 +550,11 @@ export const StationJob = ({
 
 const Line = ({ children, error, big }: { children: ReactNode; error?: boolean; big?: boolean }) => (
   <div className="px-6 py-4">
-    <Text size="large" weight={big ? "plus" : "regular"} className={`${big ? "text-xl" : ""} ${error ? "text-ui-fg-error" : ""}`}>
+    <Text
+      size="large"
+      weight={big ? "plus" : "regular"}
+      className={`${big ? "text-xl" : ""} ${error ? "text-ui-fg-error" : ""}`}
+    >
       {children}
     </Text>
   </div>
@@ -548,9 +621,7 @@ const PickView = ({
           const ticked = ticks[eye];
           return (
             <>
-              <span className="font-mono text-2xl font-semibold">
-                {plano ? "Plano, no power" : lens?.sku}
-              </span>
+              <span className="font-mono text-2xl font-semibold">{plano ? "Plano, no power" : lens?.sku}</span>
               {ticked ? (
                 <div className="flex items-center gap-3">
                   <Badge color="green" size="large">
@@ -582,7 +653,12 @@ const PickView = ({
       <form onSubmit={submit} className="flex max-w-md items-end gap-2">
         <label className="flex flex-1 flex-col gap-2">
           <Text>Label damaged? Type the lens SKU.</Text>
-          <Input value={typed} autoComplete="off" onChange={(e) => setTyped(e.target.value)} className="h-12 font-mono" />
+          <Input
+            value={typed}
+            autoComplete="off"
+            onChange={(e) => setTyped(e.target.value)}
+            className="h-12 font-mono"
+          />
         </label>
         <Button type="submit" size="xlarge" variant="secondary" className="h-12">
           Check
@@ -596,8 +672,7 @@ const EdgeView = ({ packet, only }: { packet: Packet; only: EyeLetter | null }) 
   const slot = packet.edger_trace_slot ?? null;
   const lens = (eye: EyeLetter) => packet.lens?.[EYE_OF[eye]];
   const plano = packet.lens_type === "non_prescription";
-  const rxPd = (eye: EyeLetter) => packet.prescription?.[`pd_${EYE_OF[eye]}`] ?? null;
-  const pd = { R: lens("R")?.edge_pd ?? (plano ? rxPd("R") : null), L: lens("L")?.edge_pd ?? (plano ? rxPd("L") : null) };
+  const pd = { R: lens("R")?.edge_pd ?? null, L: lens("L")?.edge_pd ?? null };
   return (
     <>
       <div className="flex flex-wrap gap-10">
@@ -606,8 +681,8 @@ const EdgeView = ({ packet, only }: { packet: Packet; only: EyeLetter | null }) 
       </div>
       {only ? (
         <Text size="large" weight="plus" className="text-ui-fg-error">
-          Only the {EYE_WORD[only].toLowerCase()} lens was issued this time. The other lens is already in the tray: edge it
-          only if it has not been cut.
+          Only the {EYE_WORD[only].toLowerCase()} lens was issued this time. The other lens is already in the tray: edge
+          it only if it has not been cut.
         </Text>
       ) : null}
       <Step n={1} title="LM-700: mark each lens">
@@ -617,7 +692,8 @@ const EdgeView = ({ packet, only }: { packet: Packet; only: EyeLetter | null }) 
           <Pair>
             {(eye) => {
               const power = lens(eye)?.as_cut;
-              if (!power) return <Text className="text-ui-fg-error">{lensProblem(lens(eye)) ?? "No power for this eye"}</Text>;
+              if (!power)
+                return <Text className="text-ui-fg-error">{lensProblem(lens(eye)) ?? "No power for this eye"}</Text>;
               if (!hasMeterPanel(packet.lens_type)) return <PowerRow packet={packet} eye={eye} />;
               return (
                 <>
@@ -644,15 +720,20 @@ const EdgeView = ({ packet, only }: { packet: Packet; only: EyeLetter | null }) 
         </div>
       </Step>
       <Step n={3} title="ALE-1200: recall the shape and cut">
-        <EdgerPanel slot={slot} pd={pd} />
-        {EYES.filter((e) => pd[e] === null).map((e) => (
+        <EdgerPanel slot={slot} pd={pd} plano={plano} />
+        {plano ? (
+          <Text size="large">
+            A plano order has no PD, and a lens with no power does not need one: leave the PD the edger shows.
+          </Text>
+        ) : null}
+        {EYES.filter((e) => !plano && pd[e] === null).map((e) => (
           <Text key={e} size="large" className="text-ui-fg-error">
             {EYE_WORD[e]}: {lens(e)?.pd_problem ?? "PD is missing"}. Tell ops.
           </Text>
         ))}
         <Text size="large">
-          {packet.lens_type === "readers" ? "This is the near PD. " : ""}Sphere, cylinder and axis are not typed into either
-          machine: the marking and the blocking set the axis.
+          {packet.lens_type === "readers" ? "This is the near PD. " : ""}Sphere, cylinder and axis are not typed into
+          either machine: the marking and the blocking set the axis.
         </Text>
       </Step>
     </>
@@ -682,15 +763,21 @@ const PowerRow = ({ packet, eye }: { packet: Packet; eye: EyeLetter }) => {
   // A readers lens has its ADD in the sphere already.
   if (packet.lens_type !== "readers" && typeof add === "number" && add !== 0) cells.push(["ADD", meterNumber(add)]);
   cells.push([packet.lens_type === "readers" ? "NEAR PD" : "PD", lens?.edge_pd?.toFixed(2) ?? "?"]);
+  const readers = packet.lens_type === "readers";
   return (
-    <dl className="flex flex-wrap gap-x-6 gap-y-2">
-      {cells.map(([name, value]) => (
-        <div key={name}>
-          <dt className="txt-medium text-ui-fg-subtle">{name}</dt>
-          <dd className="font-mono text-2xl font-semibold">{value}</dd>
-        </div>
-      ))}
-    </dl>
+    <>
+      <Text className="text-ui-fg-subtle">
+        Minus cylinder.{readers && typeof add === "number" ? ` SPH includes the ADD of ${meterNumber(add)}.` : ""}
+      </Text>
+      <dl className="flex flex-wrap gap-x-6 gap-y-2">
+        {cells.map(([name, value]) => (
+          <div key={name}>
+            <dt className="txt-medium text-ui-fg-subtle">{name}</dt>
+            <dd className="font-mono text-2xl font-semibold">{value}</dd>
+          </div>
+        ))}
+      </dl>
+    </>
   );
 };
 
@@ -712,8 +799,6 @@ const QcView = ({ packet }: { packet: Packet }) => (
         }}
       </Pair>
     )}
-    <Text size="large">
-      If it fails, write what is off (&quot;L axis&quot;), never the numbers.
-    </Text>
+    <Text size="large">If it fails, write what is off (&quot;L axis&quot;), never the numbers.</Text>
   </>
 );

@@ -331,6 +331,7 @@ describe("production rules: what an action records", () => {
     expect(decide(job("lens_issued"), "CANCELLED").patch).toMatchObject({
       cut_question_pending: true,
     });
+    expect(decide(job("printed", { reissue_eyes: ["L"] }), "CANCELLED").patch).toMatchObject({ reissue_eyes: null });
     expect(decide(job("edged"), "RX_CHANGED").patch).toEqual({ next_issue_reason: "remake", reissue_eyes: null });
     expect(decide(job("printed"), "RX_CHANGED").patch).toEqual({ reissue_eyes: null });
     expect(decide(job("sent_to_lab"), "RX_CHANGED").patch).toEqual({ reissue_eyes: null });

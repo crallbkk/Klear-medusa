@@ -4,12 +4,12 @@
 
 import {
   axisTolerance,
-  isPoweredSku,
+  isPlanoLensSku,
   powerTolerance,
   type AsCutPower,
 } from "../../modules/lms/lens-sku";
 import { isStation, type Station } from "../../modules/lms/stations";
-import { shortId, stageLabel, tidySku, type LabEvent, type LensOfEye, type Packet } from "./lab";
+import { shortId, stageLabel, tidySku, wasAnswered, type LabEvent, type LensOfEye, type Packet } from "./lab";
 
 export type EyeLetter = "R" | "L";
 export const EYE_OF = { R: "right", L: "left" } as const;
@@ -129,7 +129,7 @@ export function eyeForLens(packet: Packet, needed: EyeLetter[], ticks: Ticks, sk
   for (const eye of needed) {
     if (ticks[eye]) continue;
     if (packet.lens_type === "non_prescription") {
-      if (!isPoweredSku(sku)) return eye;
+      if (isPlanoLensSku(sku)) return eye;
     } else if (packet.lens?.[EYE_OF[eye]].sku === sku) return eye;
   }
   return null;
@@ -189,13 +189,53 @@ export function readingInWords(eye: EyeLetter, r: MeterReading): string {
 export function toleranceLines(power: AsCutPower, at: "pick" | "edge" | "qc"): string[] {
   const t = powerTolerance(power);
   const lines = [
-    `S and C must show these values at 0.25 steps. One step off${
-      t.cylinder < 0.12 ? ", or to be sure of C" : ""
-    }: re-centre and read at 0.01 steps. Pass within ±${t.meridian.toFixed(2)} S and ±${t.cylinder.toFixed(2)} C.`,
+    `S and C must show these values at 0.25 steps. ${
+      t.cylinder < 0.12
+        ? "Then always read this lens again at 0.01 steps."
+        : "One step off: re-centre and read again at 0.01 steps."
+    } Pass within ±${t.meridian.toFixed(2)} S and ±${t.cylinder.toFixed(2)} C.`,
   ];
   const axis = axisTolerance(power.cyl);
   if (at === "qc" && axis !== null) lines.push(`A within ±${axis}°. 180 and 1 are neighbours.`);
   return lines;
+}
+
+/**
+ * Done at Pick (spec 6.1.1): start the job if it has not started, then issue
+ * the lenses, on the version the first step answered with. When only the
+ * second fails, the error says the job has started.
+ */
+export async function recordPick<V>(
+  post: (action: "PRINTED" | "LENS_ISSUED", on: V, values: Record<string, string>, detail?: Record<string, unknown>) => Promise<{ job: V }>,
+  stage: string | null | undefined,
+  on: V,
+  lenses: Array<{ eye: EyeLetter; sku: string }>,
+): Promise<void> {
+  const values = Object.fromEntries(lenses.map((l) => [`lens_${l.eye}`, l.sku]));
+  if (stage !== "ready") {
+    await post("LENS_ISSUED", on, values, { lenses });
+    return;
+  }
+  const started = (await post("PRINTED", on, {})).job;
+  try {
+    await post("LENS_ISSUED", started, values, { lenses });
+  } catch (cause) {
+    throw new StartedOnly(cause);
+  }
+}
+
+/** The job was started, and issuing its lenses failed. */
+export class StartedOnly extends Error {
+  constructor(readonly why: unknown) {
+    super("started, lenses not issued");
+  }
+}
+
+/** What to say, large, when a step was not recorded as asked. */
+export function failureTitle(err: unknown): string {
+  const why = err instanceof StartedOnly ? err.why : err;
+  if (!wasAnswered(why)) return "NO ANSWER, CHECK THE JOB";
+  return err instanceof StartedOnly ? "STARTED, LENSES NOT ISSUED" : "NOT RECORDED";
 }
 
 /** Why a lens has nothing to show for it, or null. */

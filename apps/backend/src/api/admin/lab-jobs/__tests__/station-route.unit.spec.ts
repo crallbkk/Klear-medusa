@@ -81,6 +81,26 @@ describe("GET /admin/lab-stations/[station]", () => {
     for (const s of ["pick", "pack"]) expect([s, (await get(s)).body.needs_ops]).toEqual([s, 3]);
   });
 
+  it("keeps every kind of job ops must see to out of the list, and counts it", async () => {
+    // Each in place of the job at `ready` with a printed card.
+    const kinds: Array<[string, object]> = [
+      ["a lens not stocked", { hold_kind: "lens_not_stocked", on_hold: true }],
+      ["a frame not traced", { hold_kind: "frame_not_traced", on_hold: true }],
+      ["waiting for a prescription", { status: "pending_rx" }],
+    ];
+    for (const [kind, over] of kinds) {
+      const { body } = await get("pick", { listQueue: jest.fn().mockResolvedValue([row("card", "ready", "2026-12-02", over)]) });
+      expect([kind, ids(body), body.needs_ops]).toEqual([kind, [], 1]);
+    }
+    for (const flag of ["card_replace", "card_shred", "card_not_printed"]) {
+      const { body } = await get("pick", {
+        listQueue: jest.fn().mockResolvedValue([row("card", "ready", "2026-12-02")]),
+        cardFlagsOf: jest.fn().mockResolvedValue(new Map([["card", { [flag]: true }]])),
+      });
+      expect([flag, ids(body), body.needs_ops]).toEqual([flag, [], 1]);
+    }
+  });
+
   it("sends named fields only: no order, no SKU, no typed text", async () => {
     for (const s of ["pick", "edge", "mount", "qc", "pack"]) {
       const { body } = await get(s);

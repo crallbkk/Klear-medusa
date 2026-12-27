@@ -2,7 +2,8 @@ import {
   READERS_NEAR_PD_OFFSET_MM,
   axisDifference,
   axisTolerance,
-  isPoweredSku,
+  isPlanoLensSku,
+  oneEyeRefusal,
   lensFieldsOf,
   lensPiecesRefusal,
   lensPowerForEye,
@@ -293,10 +294,21 @@ describe("lensPiecesRefusal: the lenses scanned are this job's (spec 6.5.4)", ()
     const plano = { lens_type: "non_prescription", lens_index: 1.56, prescription: null };
     const pair = (sku: string) => [{ eye: "R" as const, sku }, { eye: "L" as const, sku }];
     expect(lensPiecesRefusal(plano, both, pair("LENS-SV-156-P000-M000"))).toBeNull();
-    expect(lensPiecesRefusal(plano, both, pair("PLANO-CLEAR"))).toBeNull();
+    expect(lensPiecesRefusal(plano, both, pair("LENS-PLANO-CLEAR"))).toBeNull();
     expect(lensPiecesRefusal(plano, both, pair(R.sku))).toBe("not this job's lens");
-    expect([isPoweredSku("LENS-SV-156-P000-M000"), isPoweredSku("LENS-SV-156-P000-M025"), isPoweredSku("PLANO")]).toEqual([
-      false, true, false,
-    ]);
+    for (const sku of ["LENS-SV-156-P000-M000", "LENS-SV-156-P000", "LENS-PL-150"]) expect([sku, isPlanoLensSku(sku)]).toEqual([sku, true]);
+    // A power in any position, a frame, and nothing at all.
+    for (const sku of ["LENS-SV-156-P000-M025", "LENS-SV-150-M200", "LENS-SV-167-M0100", "LENS-SV-156-P025-M000", "KLR-1", "PLANO", "LENS-"]) {
+      expect([sku, isPlanoLensSku(sku)]).toEqual([sku, false]);
+    }
+  });
+
+  it("replaces one eye alone only where that lens is kept in stock", () => {
+    const rx = { sph_right: -2, cyl_right: 0, axis_right: null, add_right: 2, pd_right: 31, sph_left: -2, cyl_left: 0, axis_left: null, add_left: 2, pd_left: 31 };
+    const packet = (lens_type: string) => ({ lens_type, lens_index: 1.56, prescription: rx });
+    expect(oneEyeRefusal(packet("progressive_standard"), ["R"])).toMatch(/both/);
+    expect(oneEyeRefusal(packet("progressive_standard"), ["R", "L"])).toBeNull();
+    expect(oneEyeRefusal({ ...packet("single_vision"), prescription: { ...rx, add_right: null, add_left: null } }, ["L"])).toBeNull();
+    expect(oneEyeRefusal({ lens_type: "non_prescription", lens_index: null, prescription: null }, ["R"])).toBeNull();
   });
 });
